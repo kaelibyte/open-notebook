@@ -65,7 +65,12 @@ jobs:
   # deadlocks merge, even for admins). On push to main the build always runs.
   changes:
     runs-on: blacksmith-4vcpu-ubuntu-2604
+    # A job-level `permissions` block REPLACES the workflow-level one rather
+    # than extending it, so `contents: read` must be restated here: without it
+    # the checkout step's token cannot read the repo and fails with
+    # "repository not found".
     permissions:
+      contents: read
       pull-requests: read
     outputs:
       image: ${{ steps.filter.outputs.image }}
