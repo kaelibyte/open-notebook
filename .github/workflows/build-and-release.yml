@@ -21,13 +21,13 @@ env:
 
 jobs:
   extract-version:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     outputs:
       version: ${{ steps.version.outputs.version }}
       has_dockerhub_secrets: ${{ steps.check.outputs.has_dockerhub_secrets }}
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@v1 # v7.0.1
 
       - name: Extract version from pyproject.toml
         id: version
@@ -52,10 +52,10 @@ jobs:
 
   build-regular:
     needs: extract-version
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@v1 # v7.0.1
 
       - name: Free up disk space
         run: |
@@ -66,8 +66,8 @@ jobs:
           sudo docker image prune --all --force
           df -h
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Setup Blacksmith Builder
+        uses: useblacksmith/setup-docker-builder@v1
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
@@ -126,7 +126,7 @@ jobs:
           echo "Generated tags: ${TAGS}"
 
       - name: Build and push regular image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        uses: useblacksmith/build-push-action@v2 # v7
         with:
           context: .
           file: ./Dockerfile
@@ -134,8 +134,6 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.tags-regular.outputs.tags }}
-          cache-from: type=local,src=/tmp/.buildx-cache
-          cache-to: type=local,dest=/tmp/.buildx-cache-new,mode=max
 
       - name: Move cache
         run: |
@@ -144,10 +142,10 @@ jobs:
 
   build-single:
     needs: extract-version
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@v1 # v7.0.1
 
       - name: Free up disk space
         run: |
@@ -158,8 +156,8 @@ jobs:
           sudo docker image prune --all --force
           df -h
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Setup Blacksmith Builder
+        uses: useblacksmith/setup-docker-builder@v1
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
@@ -218,7 +216,7 @@ jobs:
           echo "Generated tags: ${TAGS}"
 
       - name: Build and push single-container image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        uses: useblacksmith/build-push-action@v2 # v7
         with:
           context: .
           file: ./Dockerfile
@@ -226,8 +224,6 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.tags-single.outputs.tags }}
-          cache-from: type=local,src=/tmp/.buildx-cache-single
-          cache-to: type=local,dest=/tmp/.buildx-cache-single-new,mode=max
 
       - name: Move cache
         run: |
@@ -236,7 +232,7 @@ jobs:
 
   summary:
     needs: [extract-version, build-regular, build-single]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     if: always()
     steps:
       - name: Build Summary
