@@ -2,9 +2,9 @@ name: Development Build
 
 on:
   pull_request:
-    branches: [ feat/asymmetric-passage-search ]
+    branches: [ main ]
   push:
-    branches: [ feat/asymmetric-passage-search ]
+    branches: [ main ]
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -50,7 +50,7 @@ jobs:
         id: check
         run: |
           # Check if this is a push to main (not a PR)
-          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == "refs/heads/feat/asymmetric-passage-search" ]]; then
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == "refs/heads/main" ]]; then
             echo "is_push_to_main=true" >> $GITHUB_OUTPUT
             echo "This is a push to main - will publish v1-dev tags"
           else
