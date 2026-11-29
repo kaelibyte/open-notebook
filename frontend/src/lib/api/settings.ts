@@ -1,5 +1,5 @@
 import apiClient from './client'
-import { SettingsResponse } from '@/lib/types/api'
+import { SettingsResponse, SettingsUpdate } from '@/lib/types/api'
 
 export const settingsApi = {
   get: async () => {
@@ -7,7 +7,7 @@ export const settingsApi = {
     return response.data
   },
 
-  update: async (data: Partial<SettingsResponse>) => {
+  update: async (data: SettingsUpdate) => {
     const response = await apiClient.put<SettingsResponse>('/settings', data)
     return response.data
   }

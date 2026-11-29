@@ -64,12 +64,37 @@ export interface SettingsResponse {
   docling_vision_model?: string | null
   docling_vision_prompt?: string | null
   youtube_preferred_languages?: string[]
+  // Reads report only whether a token is stored, never the token.
+  mineru_api_key_set?: boolean
+}
+
+/**
+ * Body accepted by PUT /settings. Write-only fields live here rather than on
+ * SettingsResponse because the server never returns them: mineru_api_key is
+ * stored encrypted and echoed back as mineru_api_key_set. An empty string
+ * clears the stored token.
+ */
+export interface SettingsUpdate {
+  default_content_processing_engine_doc?: string
+  default_content_processing_engine_url?: string
+  default_embedding_option?: string
+  auto_delete_files?: string
+  docling_ocr?: boolean
+  docling_formulas?: boolean
+  docling_vision?: boolean
+  docling_vision_url?: string | null
+  docling_vision_model?: string | null
+  docling_vision_prompt?: string | null
+  youtube_preferred_languages?: string[]
+  mineru_api_key?: string
 }
 
 export interface Capabilities {
   docling_available: boolean
   crawl4ai_available: boolean
   crawl4ai_remote_configured: boolean
+  marker_available: boolean
+  mineru_configured: boolean
 }
 
 export interface CreateNotebookRequest {

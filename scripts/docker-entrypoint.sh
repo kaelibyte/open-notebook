@@ -1,18 +1,23 @@
 #!/bin/sh
 # Open Notebook container entrypoint.
 #
-# Installs the OPT-IN heavy extraction runtimes (Docling, Crawl4AI local) when the
-# operator enables them via env vars, then hands off to CMD (supervisord).
+# Installs the OPT-IN heavy extraction runtimes (marker, Docling, Crawl4AI local)
+# when the operator enables them via env vars, then hands off to CMD (supervisord).
 #
+#   OPEN_NOTEBOOK_ENABLE_MARKER=true    -> marker-pdf  (default local PDF engine)
 #   OPEN_NOTEBOOK_ENABLE_DOCLING=true   -> content-core[docling]  (Docling engine, OCR, image sources)
 #   OPEN_NOTEBOOK_ENABLE_CRAWL4AI=true  -> content-core[crawl4ai] + Chromium  (local JS rendering)
+#
+# The MinerU PDF engine needs no install: it calls the hosted MinerU API and is
+# configured by its token in Settings (see open_notebook/utils/pdf_engines.py).
 #
 # Design (see docs/7-DEVELOPMENT/decisions/ADR-007-optin-runtimes.md):
 #   - Blocking: installs finish before api/worker/frontend start.
 #   - Degrade, don't die: a failed install logs LOUDLY and boot continues; the
 #     runtime is simply reported unavailable by GET /api/capabilities.
 #   - Caches persist on the /app/data volume (UV_CACHE_DIR, PLAYWRIGHT_BROWSERS_PATH,
-#     HF_HOME), so a second boot reinstalls from cache instead of re-downloading.
+#     HF_HOME, XDG_CACHE_HOME), so a second boot reinstalls from cache instead of
+#     re-downloading.
 #   - The venv itself lives in the image layer (ephemeral per container), so we
 #     probe the actual venv each boot and reinstall when a fresh container lacks
 #     the extra. This is immune to Python-version bumps in the base image.
@@ -46,11 +51,35 @@ ccore_version() {
 }
 
 # Ensure the cache directories exist on the (possibly freshly mounted) volume.
+# marker downloads ~1 GB of model weights into $XDG_CACHE_HOME/datalab on first
+# use. It reads XDG_CACHE_HOME (not HF_HOME), so without this export the models
+# land on the container filesystem and are re-downloaded on every recreate.
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-/app/data/.cache}"
+
 mkdir -p "${UV_CACHE_DIR:-/app/data/.cache/uv}" \
     "${PLAYWRIGHT_BROWSERS_PATH:-/app/data/.cache/playwright}" \
-    "${HF_HOME:-/app/data/.cache/huggingface}" 2>/dev/null || true
+    "${HF_HOME:-/app/data/.cache/huggingface}" \
+    "${XDG_CACHE_HOME}/datalab" 2>/dev/null || true
 
 CCORE_VERSION="$(ccore_version)"
+
+# ---------------------------------------------------------------------------
+# marker (default PDF engine)
+# ---------------------------------------------------------------------------
+if is_true "$OPEN_NOTEBOOK_ENABLE_MARKER"; then
+    if has_module marker; then
+        log "marker already installed; skipping."
+    else
+        log "Installing marker-pdf (first start; models download on first extraction)..."
+        # Pinned to the 2.2.x line: the adapter calls PdfConverter,
+        # create_model_dict and text_from_rendered, which a major could change.
+        if uv pip install --python "$VENV_PY" "marker-pdf>=2.2.1,<2.3"; then
+            log "marker installed. The marker PDF engine is now available."
+        else
+            log "WARNING: marker install FAILED. Booting without it — PDFs will fall back to MinerU (if configured) or content-core. Fix connectivity and restart to retry."
+        fi
+    fi
+fi
 
 # ---------------------------------------------------------------------------
 # Docling

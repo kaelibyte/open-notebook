@@ -98,11 +98,43 @@ def crawl4ai_available() -> bool:
     return crawl4ai_local_ready() or crawl4ai_remote_configured()
 
 
+def marker_available() -> bool:
+    """True when marker-pdf is installed and can run locally.
+
+    A plain spec check rather than an import: importing marker pulls in ONNX
+    runtimes and takes seconds, which a settings request must not pay. A missing
+    runtime still surfaces at extraction time, where it falls through to the next
+    engine instead of failing the source.
+    """
+    return importlib.util.find_spec("marker") is not None
+
+
+def mineru_remote_configured(settings: "object | None" = None) -> bool:
+    """True when a MinerU API token is available for the hosted API.
+
+    MinerU needs no local install, so there is no spec check here: whether it
+    is usable lives in the database (the token), which is why the caller passes
+    the settings record rather than this function reading the environment.
+
+    Reports configuration, not remote service health.
+    """
+    if settings is None:
+        return False
+    try:
+        return bool(getattr(settings, "has_mineru_api_key", lambda: False)())
+    except Exception:
+        logger.opt(exception=True).warning(
+            "Unexpected error probing the MinerU API token; reporting unavailable"
+        )
+        return False
+
+
 # Engine name -> (availability probe, env var that enables it). Engines absent
 # from this map need no runtime and are always usable.
 _ENGINE_RUNTIMES: dict[str, tuple[str, str]] = {
     "crawl4ai": ("crawl4ai_available", "OPEN_NOTEBOOK_ENABLE_CRAWL4AI"),
     "docling": ("docling_available", "OPEN_NOTEBOOK_ENABLE_DOCLING"),
+    "marker": ("marker_available", "OPEN_NOTEBOOK_ENABLE_MARKER"),
 }
 
 
