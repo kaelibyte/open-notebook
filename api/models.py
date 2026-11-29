@@ -312,6 +312,7 @@ class SettingsResponse(BaseModel):
     docling_vision_model: Optional[str] = None
     docling_vision_prompt: Optional[str] = None
     youtube_preferred_languages: Optional[List[str]] = None
+    mineru_api_key_set: Optional[bool] = None
 
 
 class SettingsUpdate(BaseModel):
@@ -328,6 +329,9 @@ class SettingsUpdate(BaseModel):
     docling_vision_model: Optional[str] = None
     docling_vision_prompt: Optional[str] = None
     youtube_preferred_languages: Optional[List[str]] = None
+    # Write-only: a value stores the token, "" clears it, and omitting the field
+    # leaves a stored token untouched. Never echoed back by SettingsResponse.
+    mineru_api_key: Optional[str] = None
 
 
 # Sources API models
@@ -711,6 +715,18 @@ class CapabilitiesResponse(BaseModel):
     crawl4ai_remote_configured: bool = Field(
         ...,
         description="A remote Crawl4AI endpoint is configured via CRAWL4AI_API_URL (no local install needed).",
+    )
+    marker_available: bool = Field(
+        ...,
+        description="marker-pdf is installed: the marker PDF engine can run locally.",
+    )
+    mineru_configured: bool = Field(
+        ...,
+        description=(
+            "A MinerU API token is stored, so the hosted MinerU PDF engine is "
+            "usable. Reports configuration, not remote service health; the token "
+            "itself is never returned."
+        ),
     )
 
 

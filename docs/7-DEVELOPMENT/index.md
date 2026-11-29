@@ -33,7 +33,7 @@ The normative rules for coding agents (and humans in a hurry) are in the `AGENTS
 
 - **GitHub Discussions**: questions, ideas, product direction, design and architecture
 - **GitHub Issues**: reproducible bugs and approved work items
-- **Discord**: [join the server](https://discord.gg/37XJPXfz2w) for real-time help
+- **Discussions**: https://github.com/kaelibyte/open-notebook/discussions
 
 ## Libraries we maintain
 

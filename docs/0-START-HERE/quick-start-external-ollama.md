@@ -52,7 +52,7 @@ If you run Ollama by hand, start it with `OLLAMA_HOST=0.0.0.0:11434 ollama serve
 ```bash
 mkdir open-notebook
 cd open-notebook
-curl -o docker-compose.yml https://raw.githubusercontent.com/lfnovo/open-notebook/main/docker-compose.yml
+curl -o docker-compose.yml https://raw.githubusercontent.com/kaelibyte/open-notebook/main/docker-compose.yml
 ```
 
 (On Windows PowerShell, use `curl.exe`.)
@@ -128,4 +128,4 @@ docker compose exec open_notebook curl -s http://host.docker.internal:11434/api/
 - [Docker Compose guide](../1-INSTALLATION/docker-compose.md): settings, backups, updates
 - [User Guide](../3-USER-GUIDE/index.md)
 
-**Need help?** Join our [Discord community](https://discord.gg/37XJPXfz2w).
+**Need help?** Ask in [GitHub Discussions](https://github.com/kaelibyte/open-notebook/discussions).

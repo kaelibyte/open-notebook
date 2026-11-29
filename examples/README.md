@@ -159,5 +159,5 @@ Set `OPEN_NOTEBOOK_PASSWORD` in `.env` (see [`.env.example`](../.env.example)) f
 
 ## 🆘 Need Help?
 
-- **Discord**: [Join our community](https://discord.gg/37XJPXfz2w)
-- **Issues**: [GitHub Issues](https://github.com/lfnovo/open-notebook/issues)
+- **Discussions**: https://github.com/kaelibyte/open-notebook/discussions
+- **Issues**: [GitHub Issues](https://github.com/kaelibyte/open-notebook/issues)

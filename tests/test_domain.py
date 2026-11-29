@@ -789,7 +789,9 @@ class TestContentSettings:
         settings = ContentSettings()
 
         assert settings.record_id == "open_notebook:content_settings"
-        assert settings.default_content_processing_engine_doc == "auto"
+        # marker is the default PDF engine; it degrades to MinerU and then
+        # content-core when it cannot run (see utils/pdf_engines.py).
+        assert settings.default_content_processing_engine_doc == "marker"
         assert settings.default_embedding_option == "ask"
         assert settings.auto_delete_files == "yes"
         assert settings.youtube_preferred_languages is not None
@@ -978,6 +980,63 @@ class TestCredentialConfigBag:
             Credential(
                 name="Local Ollama", provider="ollama", config={"num_ctx": "not-an-int"}
             )
+
+
+class TestContentSettingsMineruToken:
+    """The MinerU token is a credential: plaintext in memory, ciphertext at rest."""
+
+    @pytest.fixture(autouse=True)
+    def _encryption_key(self, monkeypatch):
+        monkeypatch.setenv("OPEN_NOTEBOOK_ENCRYPTION_KEY", "test-passphrase")
+        ContentSettings.clear_instance()
+        yield
+        ContentSettings.clear_instance()
+
+    def test_token_is_encrypted_at_rest(self):
+        settings = ContentSettings(mineru_api_key="tok-abc123")
+        stored = settings.model_dump()["mineru_api_key"]
+
+        assert stored.startswith("pbkdf2v1:")
+        assert "tok-abc123" not in stored
+        # Callers need the plaintext to send it to the API.
+        assert settings.mineru_api_key is not None
+        assert settings.mineru_api_key.get_secret_value() == "tok-abc123"
+
+    def test_loaded_ciphertext_is_not_double_wrapped(self):
+        stored = ContentSettings(mineru_api_key="tok-abc123").model_dump()[
+            "mineru_api_key"
+        ]
+
+        # RecordModel loading assigns via object.__setattr__, bypassing validation.
+        reloaded = ContentSettings()
+        object.__setattr__(reloaded, "mineru_api_key", stored)
+        assert reloaded.model_dump()["mineru_api_key"] == stored
+
+    def test_empty_string_clears_the_token(self):
+        settings = ContentSettings(mineru_api_key="")
+        assert settings.mineru_api_key is None
+        assert settings.has_mineru_api_key() is False
+
+    def test_has_mineru_api_key(self):
+        assert ContentSettings().has_mineru_api_key() is False
+        assert ContentSettings(mineru_api_key="tok").has_mineru_api_key() is True
+
+    def test_undecryptable_token_is_treated_as_absent(self):
+        """A token from a different encryption key must not break extraction."""
+        stored = ContentSettings(mineru_api_key="tok-abc123").model_dump()[
+            "mineru_api_key"
+        ]
+        settings = ContentSettings()
+        object.__setattr__(settings, "mineru_api_key", stored)
+
+        with patch(
+            "open_notebook.domain.content_settings.decrypt_value",
+            side_effect=ValueError("bad key"),
+        ):
+            settings._decrypt_loaded_mineru_key()
+
+        assert settings.mineru_api_key is None
+        assert settings.has_mineru_api_key() is False
 
 
 if __name__ == "__main__":

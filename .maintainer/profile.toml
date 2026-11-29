@@ -5,7 +5,7 @@ schema_version = 1
 
 [project]
 name = "Open Notebook"
-repo = "lfnovo/open-notebook"
+repo = "kaelibyte/open-notebook"
 artifact = "app-docker"
 commands_doc = "AGENTS.md"                  # canonical commands: AGENTS.md → Commands, Makefile
 
@@ -55,7 +55,7 @@ alerts_policy = "open Dependabot highs are resolved or explicitly accepted by th
 merge_own_prs = "ask-once-per-session"      # ask once per session ("merge when clean?") and honor the answer
 
 [artifacts.docker]
-registries = ["lfnovo/open_notebook", "ghcr.io/lfnovo/open-notebook"]
+registries = ["kaelibyte/kaeli-notebook", "ghcr.io/kaelibyte/open-notebook"]
 variants = ["", "-single"]                  # runtime target and --target single, same Dockerfile
 platforms = ["amd64", "arm64"]
 dev_tag = "v1-dev"                          # rebuilt from main on every push (build-dev.yml)

@@ -27,19 +27,21 @@ permissions:
   packages: write
 
 env:
-  GHCR_IMAGE: ghcr.io/lfnovo/open-notebook
-  DOCKERHUB_IMAGE: lfnovo/open_notebook
+  GHCR_IMAGE: ghcr.io/kaelibyte/open-notebook
+  # Published only when DOCKER_USERNAME/DOCKER_PASSWORD are configured; GHCR is
+  # always the primary registry.
+  DOCKERHUB_IMAGE: kaelibyte/kaeli-notebook
 
 jobs:
   extract-version:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     outputs:
       version: ${{ steps.version.outputs.version }}
-      has_dockerhub_secrets: ${{ steps.check.outputs.has_dockerhub_secrets }}
       is_push_to_main: ${{ steps.check.outputs.is_push_to_main }}
+      has_dockerhub_secrets: ${{ steps.check.outputs.has_dockerhub_secrets }}
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@v1 # v7.0.1
 
       - name: Extract version from pyproject.toml
         id: version
@@ -54,7 +56,8 @@ jobs:
           SECRET_DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
           SECRET_DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
         run: |
-          # Check for Docker Hub credentials
+          # Docker Hub is optional: without both secrets the build publishes to
+          # GHCR alone instead of failing.
           if [[ -n "$SECRET_DOCKER_USERNAME" && -n "$SECRET_DOCKER_PASSWORD" ]]; then
             echo "has_dockerhub_secrets=true" >> $GITHUB_OUTPUT
             echo "Docker Hub credentials available"
@@ -78,14 +81,19 @@ jobs:
   # the workflow trigger (a path-filtered required check never reports and
   # deadlocks merge, even for admins). On push to main the build always runs.
   changes:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    # A job-level `permissions` block REPLACES the workflow-level one rather
+    # than extending it, so `contents: read` must be restated here: without it
+    # the checkout step's token cannot read the repo and fails with
+    # "repository not found".
     permissions:
+      contents: read
       pull-requests: read
     outputs:
       image: ${{ steps.filter.outputs.image }}
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@v1 # v7.0.1
 
       - name: Detect image-affecting changes
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
@@ -108,10 +116,10 @@ jobs:
   # each step `if:` (fully supported) rather than a job-level env indirection.
   build-regular:
     needs: [extract-version, changes]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@v1 # v7.0.1
 
       - name: Skip notice
         if: needs.extract-version.outputs.is_push_to_main != 'true' && needs.changes.outputs.image != 'true'
@@ -127,13 +135,13 @@ jobs:
           sudo docker image prune --all --force
           df -h
 
-      - name: Set up Docker Buildx
+      - name: Setup Blacksmith Builder
         if: needs.extract-version.outputs.is_push_to_main == 'true' || needs.changes.outputs.image == 'true'
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        uses: useblacksmith/setup-docker-builder@v1
 
       - name: Login to GitHub Container Registry
         if: needs.extract-version.outputs.is_push_to_main == 'true'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -141,19 +149,11 @@ jobs:
 
       - name: Login to Docker Hub
         if: needs.extract-version.outputs.is_push_to_main == 'true' && needs.extract-version.outputs.has_dockerhub_secrets == 'true'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      - name: Cache Docker layers
-        if: needs.extract-version.outputs.is_push_to_main == 'true' || needs.changes.outputs.image == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/.buildx-cache-dev
-          key: ${{ runner.os }}-buildx-dev-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-buildx-dev-
 
       - name: Prepare Docker tags
         id: tags
@@ -170,14 +170,14 @@ jobs:
             echo "platforms=linux/amd64,linux/arm64" >> $GITHUB_OUTPUT
           else
             # PR or manual: test build only
-            echo "tags=${{ env.DOCKERHUB_IMAGE }}:${{ needs.extract-version.outputs.version }}-dev" >> $GITHUB_OUTPUT
+            echo "tags=${{ env.GHCR_IMAGE }}:${{ needs.extract-version.outputs.version }}-dev" >> $GITHUB_OUTPUT
             echo "push=false" >> $GITHUB_OUTPUT
             echo "platforms=${{ github.event.inputs.platform || 'linux/amd64' }}" >> $GITHUB_OUTPUT
           fi
 
       - name: Build and push regular image
         if: needs.extract-version.outputs.is_push_to_main == 'true' || needs.changes.outputs.image == 'true'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        uses: useblacksmith/build-push-action@v2 # v7
         with:
           context: .
           file: ./Dockerfile
@@ -185,23 +185,16 @@ jobs:
           platforms: ${{ steps.tags.outputs.platforms }}
           push: ${{ steps.tags.outputs.push }}
           tags: ${{ steps.tags.outputs.tags }}
-          cache-from: type=local,src=/tmp/.buildx-cache-dev
-          cache-to: type=local,dest=/tmp/.buildx-cache-dev-new,mode=max
 
-      - name: Move cache
-        if: needs.extract-version.outputs.is_push_to_main == 'true' || needs.changes.outputs.image == 'true'
-        run: |
-          rm -rf /tmp/.buildx-cache-dev
-          mv /tmp/.buildx-cache-dev-new /tmp/.buildx-cache-dev
 
   build-single:
     needs: extract-version
     # Only build single image on push to main
     if: needs.extract-version.outputs.is_push_to_main == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: useblacksmith/checkout@v1 # v7.0.1
 
       - name: Free up disk space
         run: |
@@ -212,11 +205,11 @@ jobs:
           sudo docker image prune --all --force
           df -h
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Setup Blacksmith Builder
+        uses: useblacksmith/setup-docker-builder@v1
 
       - name: Login to GitHub Container Registry
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -224,18 +217,11 @@ jobs:
 
       - name: Login to Docker Hub
         if: needs.extract-version.outputs.has_dockerhub_secrets == 'true'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      - name: Cache Docker layers
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/.buildx-cache-dev-single
-          key: ${{ runner.os }}-buildx-dev-single-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-buildx-dev-single-
 
       - name: Prepare Docker tags
         id: tags
@@ -247,7 +233,7 @@ jobs:
           echo "tags=${TAGS}" >> $GITHUB_OUTPUT
 
       - name: Build and push single-container image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        uses: useblacksmith/build-push-action@v2 # v7
         with:
           context: .
           file: ./Dockerfile
@@ -255,17 +241,11 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.tags.outputs.tags }}
-          cache-from: type=local,src=/tmp/.buildx-cache-dev-single
-          cache-to: type=local,dest=/tmp/.buildx-cache-dev-single-new,mode=max
 
-      - name: Move cache
-        run: |
-          rm -rf /tmp/.buildx-cache-dev-single
-          mv /tmp/.buildx-cache-dev-single-new /tmp/.buildx-cache-dev-single
 
   summary:
     needs: [extract-version, build-regular, build-single]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     if: always()
     steps:
       - name: Development Build Summary

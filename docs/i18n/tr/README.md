@@ -12,7 +12,7 @@
 <!-- PROJECT LOGO -->
 <br />
 <div align="center">
-  <a href="https://github.com/lfnovo/open-notebook">
+  <a href="https://github.com/kaelibyte/open-notebook">
     <img src="../../assets/hero.svg" alt="Logo">
   </a>
 
@@ -20,7 +20,7 @@
 
   <p align="center">
     Google Notebook LM'e açık kaynaklı ve gizlilik odaklı bir alternatif!
-    <br /><strong>Yardım almak, iş akışı fikirlerini paylaşmak ve özellik önermek için <a href="https://discord.gg/37XJPXfz2w">Discord sunucumuza</a> katılın!</strong>
+    <br /><strong>Yardım almak, iş akışı fikirlerini paylaşmak ve özellik önermek için <a href="https://github.com/kaelibyte/open-notebook/discussions">GitHub Discussions</a> üzerinden sorun!</strong>
     <br />
     <a href="https://www.open-notebook.ai"><strong>Web sitemize göz atın »</strong></a>
     <br />
@@ -38,19 +38,19 @@
 </div>
 
 <p align="center">
-<a href="https://trendshift.io/repositories/14536" target="_blank"><img src="https://trendshift.io/api/badge/repositories/14536" alt="lfnovo%2Fopen-notebook | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
+<a href="https://trendshift.io/repositories/14536" target="_blank"><img src="https://trendshift.io/api/badge/repositories/14536" alt="kaelibyte%2Fopen-notebook | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
 </p>
 
 <div align="center">
   <a href="../../../README.md">English</a> |
-  <a href="https://zdoc.app/de/lfnovo/open-notebook">Deutsch</a> |
-  <a href="https://zdoc.app/es/lfnovo/open-notebook">Español</a> |
-  <a href="https://zdoc.app/fr/lfnovo/open-notebook">français</a> |
-  <a href="https://zdoc.app/ja/lfnovo/open-notebook">日本語</a> |
-  <a href="https://zdoc.app/ko/lfnovo/open-notebook">한국어</a> |
-  <a href="https://zdoc.app/pt/lfnovo/open-notebook">Português</a> |
-  <a href="https://zdoc.app/ru/lfnovo/open-notebook">Русский</a> |
-  <a href="https://zdoc.app/zh/lfnovo/open-notebook">中文</a>
+  <a href="https://zdoc.app/de/kaelibyte/open-notebook">Deutsch</a> |
+  <a href="https://zdoc.app/es/kaelibyte/open-notebook">Español</a> |
+  <a href="https://zdoc.app/fr/kaelibyte/open-notebook">français</a> |
+  <a href="https://zdoc.app/ja/kaelibyte/open-notebook">日本語</a> |
+  <a href="https://zdoc.app/ko/kaelibyte/open-notebook">한국어</a> |
+  <a href="https://zdoc.app/pt/kaelibyte/open-notebook">Português</a> |
+  <a href="https://zdoc.app/ru/kaelibyte/open-notebook">Русский</a> |
+  <a href="https://zdoc.app/zh/kaelibyte/open-notebook">中文</a>
 </div>
 
 > 🇹🇷 Bu belge, İngilizce [README](../../../README.md) dosyasının `5e285b7` sürümünden çevrilmiştir. Güncel bilgi için İngilizce sürüme bakın.
@@ -108,7 +108,7 @@ Projemiz hakkında daha fazla bilgi için: [https://www.open-notebook.ai](https:
 ### Adım 1: docker-compose.yml dosyasını indirin
 ```bash
 mkdir open-notebook && cd open-notebook
-curl -o docker-compose.yml https://raw.githubusercontent.com/lfnovo/open-notebook/main/docker-compose.yml
+curl -o docker-compose.yml https://raw.githubusercontent.com/kaelibyte/open-notebook/main/docker-compose.yml
 ```
 
 Bu, bu depodaki resmî [docker-compose.yml](../../../docker-compose.yml) dosyasıdır. İki servis çalıştırır: `surrealdb` (veritabanı) ve `open_notebook` (arayüz, API ve arka plan işçisi).
@@ -161,14 +161,14 @@ Hepsi bu! Bir not defteri oluşturun, bir kaynak ekleyin ve sohbete başlayın. 
 
 - **🤖 Yapay Zekâ Kurulum Asistanı**: [Kurulumda yardımcı olan CustomGPT](https://chatgpt.com/g/g-68776e2765b48191bd1bae3f30212631-open-notebook-installation-assistant)
 - **🆘 Sorun Giderme**: [5 dakikalık sorun giderme kılavuzu](../../6-TROUBLESHOOTING/quick-fixes.md)
-- **💬 Topluluk Desteği**: [Discord Sunucusu](https://discord.gg/37XJPXfz2w)
-- **🐛 Sorun Bildirme**: [GitHub Issues](https://github.com/lfnovo/open-notebook/issues)
+- **💬 Destek**: [GitHub Discussions](https://github.com/kaelibyte/open-notebook/discussions)
+- **🐛 Sorun Bildirme**: [GitHub Issues](https://github.com/kaelibyte/open-notebook/issues)
 
 ---
 
 ## Yıldız Geçmişi
 
-[![Star History Chart](https://star-history.dera.page/svg?repos=lfnovo/open-notebook&type=date&legend=top-left)](https://star-history.dera.page/#lfnovo/open-notebook&type=date&legend=top-left)
+[![Star History Chart](https://star-history.dera.page/svg?repos=kaelibyte/open-notebook&type=date&legend=top-left)](https://star-history.dera.page/#kaelibyte/open-notebook&type=date&legend=top-left)
 
 
 <a id="provider-support-matrix"></a>
@@ -263,7 +263,7 @@ Hepsi bu! Bir not defteri oluşturun, bir kaynak ekleyin ve sohbete başlayın. 
 
 Şu anda odak noktamız, yeni ürün alanları eklemeden önce temel deneyimi (kaynaklar, sohbet, arama, notlar, podcast'ler) her sağlayıcıda ve her dağıtımda sağlam hâle getirmek. Çok kullanıcılı destek, yeni çıktı biçimleri ve Open Notebook'u MCP üzerinden kullanan ajanlar gibi değerlendirilmekte olan büyük yönelimler, [VISION.md](../../../VISION.md#horizon) dosyasının **Horizon** bölümünde anlatılmaktadır. Bunlar tarihli vaatler değil, yönelimlerdir.
 
-Önerilen özellikler ve ürün fikirleri için [GitHub Discussions](https://github.com/lfnovo/open-notebook/discussions/categories/ideas) sayfasını, bilinen hatalar ve onaylanmış işler için [açık Issue'ları](https://github.com/lfnovo/open-notebook/issues) inceleyin. Son değişiklikler [CHANGELOG](../../../CHANGELOG.md) dosyasındadır.
+Önerilen özellikler ve ürün fikirleri için [GitHub Discussions](https://github.com/kaelibyte/open-notebook/discussions/categories/ideas) sayfasını, bilinen hatalar ve onaylanmış işler için [açık Issue'ları](https://github.com/kaelibyte/open-notebook/issues) inceleyin. Son değişiklikler [CHANGELOG](../../../CHANGELOG.md) dosyasındadır.
 
 <p align="right">(<a href="#readme-top">başa dön</a>)</p>
 
@@ -277,10 +277,10 @@ Hepsi bu! Bir not defteri oluşturun, bir kaynak ekleyin ve sohbete başlayın. 
 ## 🤝 Topluluk ve Katkı
 
 ### Topluluğa Katılın
-- 💬 **[Discord Sunucusu](https://discord.gg/37XJPXfz2w)** - Yardım alın, fikir paylaşın ve diğer kullanıcılarla tanışın
+- 💬 **[GitHub Discussions](https://github.com/kaelibyte/open-notebook/discussions)** - Yardım alın, fikir paylaşın ve diğer kullanıcılarla tanışın
 - 𝕏 **[X'te @lfnovo'yu takip edin](https://x.com/lfnovo)** - Proje sahibinden güncellemeler ve haberler
-- 💡 **[GitHub Discussions](https://github.com/lfnovo/open-notebook/discussions)** - Soru sorun; özelliklere, ürün yönüne, tasarıma ve mimariye yön verin
-- 🐛 **[GitHub Issues](https://github.com/lfnovo/open-notebook/issues)** - Tekrarlanabilir hataları bildirin ve onaylanmış işleri bulun
+- 💡 **[GitHub Discussions](https://github.com/kaelibyte/open-notebook/discussions)** - Soru sorun; özelliklere, ürün yönüne, tasarıma ve mimariye yön verin
+- 🐛 **[GitHub Issues](https://github.com/kaelibyte/open-notebook/issues)** - Tekrarlanabilir hataları bildirin ve onaylanmış işleri bulun
 - ⭐ **Bu depoya yıldız verin** - Desteğinizi gösterin ve başkalarının Open Notebook'u keşfetmesine yardımcı olun
 
 ### Katkıda Bulunma
@@ -303,10 +303,10 @@ Open Notebook MIT lisanslıdır. Ayrıntılar için [LICENSE](../../../LICENSE) 
 
 
 **Topluluk Desteği**:
-- 💬 [Discord Sunucusu](https://discord.gg/37XJPXfz2w) - Yardım alın, fikir paylaşın ve kullanıcılarla tanışın
+- 💬 [GitHub Discussions](https://github.com/kaelibyte/open-notebook/discussions) - Yardım alın, fikir paylaşın ve kullanıcılarla tanışın
 - 𝕏 [X'te @lfnovo'yu takip edin](https://x.com/lfnovo) - Proje sahibinden güncellemeler ve haberler
-- 💡 [GitHub Discussions](https://github.com/lfnovo/open-notebook/discussions) - Soru sorun ve fikirlere yön verin
-- 🐛 [GitHub Issues](https://github.com/lfnovo/open-notebook/issues) - Tekrarlanabilir hataları bildirin ve onaylanmış işleri bulun
+- 💡 [GitHub Discussions](https://github.com/kaelibyte/open-notebook/discussions) - Soru sorun ve fikirlere yön verin
+- 🐛 [GitHub Issues](https://github.com/kaelibyte/open-notebook/issues) - Tekrarlanabilir hataları bildirin ve onaylanmış işleri bulun
 - 🌐 [Web Sitesi](https://www.open-notebook.ai) - Proje hakkında daha fazla bilgi edinin
 
 <p align="right">(<a href="#readme-top">başa dön</a>)</p>
@@ -314,16 +314,16 @@ Open Notebook MIT lisanslıdır. Ayrıntılar için [LICENSE](../../../LICENSE) 
 
 <!-- MARKDOWN LINKS & IMAGES -->
 <!-- https://www.markdownguide.org/basic-syntax/#reference-style-links -->
-[contributors-shield]: https://img.shields.io/github/contributors/lfnovo/open-notebook.svg?style=for-the-badge
-[contributors-url]: https://github.com/lfnovo/open-notebook/graphs/contributors
-[forks-shield]: https://img.shields.io/github/forks/lfnovo/open-notebook.svg?style=for-the-badge
-[forks-url]: https://github.com/lfnovo/open-notebook/network/members
-[stars-shield]: https://img.shields.io/github/stars/lfnovo/open-notebook.svg?style=for-the-badge
-[stars-url]: https://github.com/lfnovo/open-notebook/stargazers
-[issues-shield]: https://img.shields.io/github/issues/lfnovo/open-notebook.svg?style=for-the-badge
-[issues-url]: https://github.com/lfnovo/open-notebook/issues
-[license-shield]: https://img.shields.io/github/license/lfnovo/open-notebook.svg?style=for-the-badge
-[license-url]: https://github.com/lfnovo/open-notebook/blob/main/LICENSE
+[contributors-shield]: https://img.shields.io/github/contributors/kaelibyte/open-notebook.svg?style=for-the-badge
+[contributors-url]: https://github.com/kaelibyte/open-notebook/graphs/contributors
+[forks-shield]: https://img.shields.io/github/forks/kaelibyte/open-notebook.svg?style=for-the-badge
+[forks-url]: https://github.com/kaelibyte/open-notebook/network/members
+[stars-shield]: https://img.shields.io/github/stars/kaelibyte/open-notebook.svg?style=for-the-badge
+[stars-url]: https://github.com/kaelibyte/open-notebook/stargazers
+[issues-shield]: https://img.shields.io/github/issues/kaelibyte/open-notebook.svg?style=for-the-badge
+[issues-url]: https://github.com/kaelibyte/open-notebook/issues
+[license-shield]: https://img.shields.io/github/license/kaelibyte/open-notebook.svg?style=for-the-badge
+[license-url]: https://github.com/kaelibyte/open-notebook/blob/main/LICENSE
 [linkedin-shield]: https://img.shields.io/badge/-LinkedIn-black.svg?style=for-the-badge&logo=linkedin&colorB=555
 [linkedin-url]: https://linkedin.com/in/lfnovo
 [Next.js]: https://img.shields.io/badge/Next.js-000000?style=for-the-badge&logo=next.js&logoColor=white

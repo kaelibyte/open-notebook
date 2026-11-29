@@ -2,6 +2,7 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException
 from loguru import logger
+from pydantic import SecretStr
 
 from api.models import SettingsResponse, SettingsUpdate
 from open_notebook.domain.content_settings import ContentSettings
@@ -12,6 +13,12 @@ from open_notebook.exceptions import (
 from open_notebook.utils.url_validation import validate_url
 
 router = APIRouter()
+
+
+def _mineru_key_set(settings: object) -> bool:
+    """Whether a MinerU token is stored, tolerating records without the helper."""
+    probe = getattr(settings, "has_mineru_api_key", None)
+    return bool(probe()) if callable(probe) else False
 
 
 def _blank_to_none(value: str) -> Optional[str]:
@@ -37,6 +44,7 @@ async def get_settings():
             docling_vision_model=settings.docling_vision_model,
             docling_vision_prompt=settings.docling_vision_prompt,
             youtube_preferred_languages=settings.youtube_preferred_languages,
+            mineru_api_key_set=_mineru_key_set(settings),
         )
     except HTTPException:
         raise
@@ -72,7 +80,7 @@ async def update_settings(settings_update: SettingsUpdate):
             from typing import Literal, cast
 
             settings.default_content_processing_engine_doc = cast(
-                Literal["auto", "docling", "simple"],
+                Literal["auto", "docling", "simple", "marker", "mineru"],
                 settings_update.default_content_processing_engine_doc,
             )
         if settings_update.default_content_processing_engine_url is not None:
@@ -115,6 +123,14 @@ async def update_settings(settings_update: SettingsUpdate):
             settings.youtube_preferred_languages = (
                 settings_update.youtube_preferred_languages
             )
+        # model_fields_set, not a None check: an explicit "" must clear the
+        # token, while omitting the field leaves a stored token untouched.
+        if "mineru_api_key" in settings_update.model_fields_set:
+            # The field is SecretStr; "" clears it, a value replaces it.
+            submitted_token = (settings_update.mineru_api_key or "").strip()
+            settings.mineru_api_key = (
+                SecretStr(submitted_token) if submitted_token else None
+            )
 
         await settings.update()
 
@@ -130,6 +146,7 @@ async def update_settings(settings_update: SettingsUpdate):
             docling_vision_model=settings.docling_vision_model,
             docling_vision_prompt=settings.docling_vision_prompt,
             youtube_preferred_languages=settings.youtube_preferred_languages,
+            mineru_api_key_set=_mineru_key_set(settings),
         )
     except HTTPException:
         raise

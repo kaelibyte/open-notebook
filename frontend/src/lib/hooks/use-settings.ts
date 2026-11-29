@@ -4,7 +4,7 @@ import { QUERY_KEYS } from '@/lib/api/query-client'
 import { useToast } from '@/lib/hooks/use-toast'
 import { useTranslation } from '@/lib/hooks/use-translation'
 import { getApiErrorMessage } from '@/lib/utils/error-handler'
-import { SettingsResponse } from '@/lib/types/api'
+import { SettingsResponse, SettingsUpdate } from '@/lib/types/api'
 
 export function useSettings() {
   return useQuery({
@@ -19,7 +19,7 @@ export function useUpdateSettings() {
   const { t } = useTranslation()
 
   return useMutation({
-    mutationFn: (data: Partial<SettingsResponse>) => settingsApi.update(data),
+    mutationFn: (data: SettingsUpdate) => settingsApi.update(data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: QUERY_KEYS.settings })
       toast({

@@ -18,7 +18,15 @@ def client():
     return TestClient(app)
 
 
-def _patch_probes(monkeypatch, *, docling, crawl4ai_local, crawl4ai_remote):
+def _patch_probes(
+    monkeypatch,
+    *,
+    docling,
+    crawl4ai_local,
+    crawl4ai_remote,
+    marker=False,
+    mineru=False,
+):
     monkeypatch.setattr("api.routers.capabilities.docling_available", lambda: docling)
     monkeypatch.setattr(
         "api.routers.capabilities.crawl4ai_remote_configured",
@@ -28,6 +36,25 @@ def _patch_probes(monkeypatch, *, docling, crawl4ai_local, crawl4ai_remote):
     monkeypatch.setattr(
         "api.routers.capabilities.crawl4ai_local_ready", lambda: crawl4ai_local
     )
+    monkeypatch.setattr("api.routers.capabilities.marker_available", lambda: marker)
+    # The MinerU probe reads the database, so it is stubbed rather than left to
+    # reach a real connection in unit tests.
+    monkeypatch.setattr(
+        "api.routers.capabilities.mineru_remote_configured",
+        lambda settings=None: mineru,
+    )
+    monkeypatch.setattr(
+        "api.routers.capabilities.ContentSettings.get_instance",
+        lambda: _settings(),
+    )
+
+
+async def _settings():
+    return _FakeSettings()
+
+
+class _FakeSettings:
+    """Stands in for ContentSettings so the endpoint never touches SurrealDB."""
 
 
 class TestCapabilitiesEndpoint:
@@ -41,6 +68,8 @@ class TestCapabilitiesEndpoint:
             "docling_available": False,
             "crawl4ai_available": False,
             "crawl4ai_remote_configured": False,
+            "marker_available": False,
+            "mineru_configured": False,
         }
 
     def test_docling_available_is_independent_of_crawl4ai(self, client, monkeypatch):
@@ -122,3 +151,39 @@ class TestCrawl4aiLocalReadiness:
         (tmp_path / "chromium-1140").mkdir()
         monkeypatch.setattr(cap, "_default_playwright_cache", lambda: str(tmp_path))
         assert cap.crawl4ai_local_ready() is True
+
+
+class TestPdfEngineCapabilities:
+    """marker (local runtime) and MinerU (stored token) are separate signals."""
+
+    def test_both_pdf_engines_reported(self, client, monkeypatch):
+        _patch_probes(
+            monkeypatch,
+            docling=False,
+            crawl4ai_local=False,
+            crawl4ai_remote=False,
+            marker=True,
+            mineru=True,
+        )
+        body = client.get("/api/capabilities").json()
+        assert body["marker_available"] is True
+        assert body["mineru_configured"] is True
+        # A PDF engine being available must not imply the unrelated ones are.
+        assert body["docling_available"] is False
+        assert body["crawl4ai_available"] is False
+
+    def test_mineru_unavailable_when_settings_read_fails(self, client, monkeypatch):
+        """An unreadable settings record must not break the whole endpoint."""
+
+        async def boom():
+            raise RuntimeError("db down")
+
+        _patch_probes(
+            monkeypatch, docling=False, crawl4ai_local=False, crawl4ai_remote=False
+        )
+        monkeypatch.setattr(
+            "api.routers.capabilities.ContentSettings.get_instance", boom
+        )
+        response = client.get("/api/capabilities")
+        assert response.status_code == 200
+        assert response.json()["mineru_configured"] is False

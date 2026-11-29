@@ -6,9 +6,11 @@
 # Get version from pyproject.toml
 VERSION := $(shell grep -m1 version pyproject.toml | cut -d'"' -f2)
 
-# Image names for both registries
-DOCKERHUB_IMAGE := lfnovo/open_notebook
-GHCR_IMAGE := ghcr.io/lfnovo/open-notebook
+# Image names for both registries. `make docker-push*` needs `docker login` on
+# Docker Hub and GHCR; CI does this automatically and needs the
+# DOCKER_USERNAME/DOCKER_PASSWORD secrets for the Docker Hub half.
+DOCKERHUB_IMAGE := kaelibyte/kaeli-notebook
+GHCR_IMAGE := ghcr.io/kaelibyte/open-notebook
 
 # Build platforms
 PLATFORMS := linux/amd64,linux/arm64

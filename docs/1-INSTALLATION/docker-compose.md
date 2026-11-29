@@ -9,7 +9,7 @@ This is the standard way to run Open Notebook. It uses the [`docker-compose.yml`
 
 The background worker runs inside the `open_notebook` container, so source processing, embeddings and podcasts work without extra services.
 
-> **Alternative registry:** images are published to Docker Hub (`lfnovo/open_notebook`) and GitHub Container Registry (`ghcr.io/lfnovo/open-notebook`). Swap the `image:` line if Docker Hub is blocked for you.
+> **Alternative registry:** images are published to Docker Hub (`kaelibyte/kaeli-notebook`) and GitHub Container Registry (`ghcr.io/kaelibyte/open-notebook`). Swap the `image:` line if Docker Hub is blocked for you.
 
 ## Prerequisites
 
@@ -26,10 +26,10 @@ Create a folder for Open Notebook and download the compose file into it:
 ```bash
 mkdir open-notebook
 cd open-notebook
-curl -o docker-compose.yml https://raw.githubusercontent.com/lfnovo/open-notebook/main/docker-compose.yml
+curl -o docker-compose.yml https://raw.githubusercontent.com/kaelibyte/open-notebook/main/docker-compose.yml
 ```
 
-On Windows PowerShell, type `curl.exe` instead of `curl`. You can also open the [file on GitHub](https://github.com/lfnovo/open-notebook/blob/main/docker-compose.yml) and save it as `docker-compose.yml`.
+On Windows PowerShell, type `curl.exe` instead of `curl`. You can also open the [file on GitHub](https://github.com/kaelibyte/open-notebook/blob/main/docker-compose.yml) and save it as `docker-compose.yml`.
 
 ## Step 2: Set your encryption key
 
@@ -263,4 +263,4 @@ The [`examples/`](../../examples/) folder has complete compose files for other s
 - [User Guide](../3-USER-GUIDE/index.md)
 - [Security](../5-CONFIGURATION/security.md) and [Reverse Proxy](../5-CONFIGURATION/reverse-proxy.md) before exposing it to a network
 
-**Need help?** [Discord](https://discord.gg/37XJPXfz2w) · [GitHub Issues](https://github.com/lfnovo/open-notebook/issues)
+**Need help?** [GitHub Discussions](https://github.com/kaelibyte/open-notebook/discussions) · [GitHub Issues](https://github.com/kaelibyte/open-notebook/issues)

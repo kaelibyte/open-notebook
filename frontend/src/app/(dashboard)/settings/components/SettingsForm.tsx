@@ -20,9 +20,10 @@ import { useAuthStore } from '@/lib/stores/auth-store'
 import { useEffect, useState } from 'react'
 import { ChevronDownIcon } from 'lucide-react'
 import { useTranslation } from '@/lib/hooks/use-translation'
+import type { SettingsUpdate } from '@/lib/types/api'
 
 const settingsSchema = z.object({
-  default_content_processing_engine_doc: z.enum(['auto', 'docling', 'simple']).optional(),
+  default_content_processing_engine_doc: z.enum(['auto', 'docling', 'simple', 'marker', 'mineru']).optional(),
   default_content_processing_engine_url: z.enum(['auto', 'firecrawl', 'jina', 'crawl4ai', 'simple']).optional(),
   default_embedding_option: z.enum(['ask', 'always', 'never']).optional(),
   auto_delete_files: z.enum(['yes', 'no']).optional(),
@@ -32,9 +33,12 @@ const settingsSchema = z.object({
   docling_vision_url: z.string().optional(),
   docling_vision_model: z.string().optional(),
   docling_vision_prompt: z.string().optional(),
+  mineru_api_key: z.string().optional(),
 })
 
-type SettingsFormData = z.infer<typeof settingsSchema>
+// The form holds the write shape: mineru_api_key is write-only, so it cannot be
+// typed as SettingsResponse (which only reports mineru_api_key_set).
+type SettingsFormData = z.infer<typeof settingsSchema> & Pick<SettingsUpdate, 'mineru_api_key'>
 
 export function SettingsForm() {
   const { t } = useTranslation()
@@ -54,6 +58,10 @@ export function SettingsForm() {
   // engine the backend couldn't verify.
   const doclingAvailable = capabilities?.docling_available ?? !capabilitiesError
   const crawl4aiAvailable = capabilities?.crawl4ai_available ?? !capabilitiesError
+  // marker is a local runtime installed at startup; MinerU only needs a stored
+  // API token, so it is offered whenever that configuration exists.
+  const markerAvailable = capabilities?.marker_available ?? !capabilitiesError
+  const mineruConfigured = capabilities?.mineru_configured ?? false
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({
     doc: false,
     url: false,
@@ -83,6 +91,7 @@ export function SettingsForm() {
       docling_vision_url: undefined,
       docling_vision_model: undefined,
       docling_vision_prompt: undefined,
+      mineru_api_key: undefined,
     }
   })
   // The vision endpoint fields only matter while image description is on.
@@ -96,7 +105,7 @@ export function SettingsForm() {
   useEffect(() => {
     if (settings && settings.default_content_processing_engine_doc && !hasResetForm) {
       const formData = {
-        default_content_processing_engine_doc: settings.default_content_processing_engine_doc as 'auto' | 'docling' | 'simple',
+        default_content_processing_engine_doc: settings.default_content_processing_engine_doc as 'auto' | 'docling' | 'simple' | 'marker' | 'mineru',
         default_content_processing_engine_url: settings.default_content_processing_engine_url as 'auto' | 'firecrawl' | 'jina' | 'crawl4ai' | 'simple',
         default_embedding_option: settings.default_embedding_option as 'ask' | 'always' | 'never',
         auto_delete_files: settings.auto_delete_files as 'yes' | 'no',
@@ -113,7 +122,12 @@ export function SettingsForm() {
   }, [hasResetForm, reset, settings])
 
   const onSubmit = async (data: SettingsFormData) => {
-    await updateSettings.mutateAsync(data)
+    // The token field is write-only and starts empty even when a token is
+    // stored. Dropping an empty value keeps the stored token, so saving other
+    // settings never silently removes the MinerU configuration.
+    const { mineru_api_key, ...rest } = data
+    const payload: SettingsFormData = mineru_api_key ? { ...rest, mineru_api_key } : rest
+    await updateSettings.mutateAsync(payload)
   }
 
   if (isLoading) {
@@ -180,6 +194,8 @@ export function SettingsForm() {
                         <SelectValue placeholder={t('settings.docEnginePlaceholder')} />
                       </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="marker" disabled={!markerAvailable}>{t('settings.marker')}</SelectItem>
+                      <SelectItem value="mineru" disabled={!mineruConfigured}>{t('settings.mineru')}</SelectItem>
                       <SelectItem value="auto">{t('settings.autoRecommended')}</SelectItem>
                       <SelectItem value="docling" disabled={!doclingAvailable}>{t('settings.docling')}</SelectItem>
                       <SelectItem value="simple">{t('settings.simple')}</SelectItem>
@@ -190,6 +206,9 @@ export function SettingsForm() {
             {!doclingAvailable && (
               <p className="text-sm text-muted-foreground">{t('settings.enableDoclingHint')}</p>
             )}
+            {!markerAvailable && (
+              <p className="text-sm text-muted-foreground">{t('settings.enableMarkerHint')}</p>
+            )}
             <Collapsible open={expandedSections.doc} onOpenChange={() => toggleSection('doc')}>
               <CollapsibleTrigger className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground transition-colors">
                 <ChevronDownIcon className={`h-4 w-4 transition-transform ${expandedSections.doc ? 'rotate-180' : ''}`} />
@@ -199,6 +218,42 @@ export function SettingsForm() {
                 <p>{t('settings.docHelp')}</p>
               </CollapsibleContent>
             </Collapsible>
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="mineru_api_key">{t('settings.mineruApiKey')}</Label>
+            <Controller
+              name="mineru_api_key"
+              control={control}
+              render={({ field }) => (
+                <input
+                  id="mineru_api_key"
+                  type="password"
+                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                  value={field.value ?? ''}
+                  onChange={field.onChange}
+                  // The backend never returns a stored token, so this shows a
+                  // placeholder once one exists. Submitting it empty keeps it.
+                  placeholder={settings?.mineru_api_key_set ? '••••••••••••' : ''}
+                  disabled={isLoading}
+                  autoComplete="off"
+                />
+              )}
+            />
+            <p className="text-sm text-muted-foreground">
+              {settings?.mineru_api_key_set ? t('settings.mineruApiKeyConfigured') : t('settings.mineruApiKeyHint')}
+            </p>
+            {settings?.mineru_api_key_set && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isLoading || updateSettings.isPending}
+                onClick={() => updateSettings.mutate({ mineru_api_key: '' })}
+              >
+                {t('settings.mineruClearApiKey')}
+              </Button>
+            )}
           </div>
 
           <div className="space-y-2">
