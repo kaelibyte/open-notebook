@@ -27,10 +27,10 @@ export default function PodcastsPage() {
   return (
     <AppShell>
       <div className="flex-1 overflow-y-auto">
-        <div className="px-6 py-6 space-y-6">
-          <header className="space-y-1">
-            <h1 className="font-display text-2xl font-bold tracking-tight">{t('podcasts.listTitle')}</h1>
-            <p className="text-muted-foreground">
+        <div className="mx-auto w-full max-w-[1280px] space-y-6 px-6 py-7 lg:px-8">
+          <header className="space-y-1.5">
+            <h1 className="font-display text-[2rem] font-bold leading-tight tracking-[-0.03em]">{t('podcasts.listTitle')}</h1>
+            <p className="max-w-2xl text-sm text-ink-soft">
               {t('podcasts.listDesc')}
             </p>
           </header>
@@ -50,19 +50,16 @@ export default function PodcastsPage() {
             onValueChange={(value) => setActiveTab(value as 'episodes' | 'templates')}
             className="space-y-6"
           >
-            <div className="space-y-2">
-              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('podcasts.chooseAView')}</p>
-              <TabsList aria-label={t('common.accessibility.podcastViews')} className="w-full max-w-md">
-                <TabsTrigger value="episodes">
-                  <Mic className="h-4 w-4" />
-                  {t('podcasts.episodesTab')}
-                </TabsTrigger>
-                <TabsTrigger value="templates">
-                  <LayoutTemplate className="h-4 w-4" />
-                  {t('podcasts.templatesTab')}
-                </TabsTrigger>
-              </TabsList>
-            </div>
+            <TabsList aria-label={t('common.accessibility.podcastViews')} className="grid w-full max-w-md grid-cols-2 gap-1 rounded-full border border-line bg-surface-recessed p-1">
+              <TabsTrigger value="episodes" className="rounded-full border-0 data-[state=active]:bg-surface data-[state=active]:shadow-soft">
+                <Mic className="h-4 w-4" />
+                {t('podcasts.episodesTab')}
+              </TabsTrigger>
+              <TabsTrigger value="templates" className="rounded-full border-0 data-[state=active]:bg-surface data-[state=active]:shadow-soft">
+                <LayoutTemplate className="h-4 w-4" />
+                {t('podcasts.templatesTab')}
+              </TabsTrigger>
+            </TabsList>
 
             <TabsContent value="episodes">
               <EpisodesTab />

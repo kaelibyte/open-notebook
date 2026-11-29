@@ -54,33 +54,33 @@ const SOURCE_TYPE_ICONS = {
 const getStatusConfig = (t: TFunction) => ({
   new: {
     icon: Clock,
-    color: 'text-teal',
-    bgColor: 'bg-teal-tint',
-    borderColor: 'border-teal/30',
+    color: 'text-ai',
+    bgColor: 'bg-ai-tint',
+    borderColor: 'border-ai/30',
     label: t('sources.statusProcessing'),
     description: t('sources.statusPreparingDesc')
   },
   queued: {
     icon: Clock,
-    color: 'text-teal',
-    bgColor: 'bg-teal-tint',
-    borderColor: 'border-teal/30',
+    color: 'text-ai',
+    bgColor: 'bg-ai-tint',
+    borderColor: 'border-ai/30',
     label: t('sources.statusQueued'),
     description: t('sources.statusQueuedDesc')
   },
   running: {
     icon: Loader2,
-    color: 'text-teal',
-    bgColor: 'bg-teal-tint',
-    borderColor: 'border-teal/30',
+    color: 'text-ai',
+    bgColor: 'bg-ai-tint',
+    borderColor: 'border-ai/30',
     label: t('sources.statusProcessing'),
     description: t('sources.statusProcessingDesc')
   },
   completed: {
     icon: CheckCircle,
-    color: 'text-fern',
-    bgColor: 'bg-fern-tint',
-    borderColor: 'border-fern/30',
+    color: 'text-action',
+    bgColor: 'bg-action-tint',
+    borderColor: 'border-action/30',
     label: t('sources.statusCompleted'),
     description: t('sources.statusCompletedDesc')
   },
@@ -242,12 +242,12 @@ function SourceCardImpl({
   return (
     <Card
       className={cn(
-        'transition-colors duration-150 shadow-none hover:border-sage/50 group relative cursor-pointer border',
+        'group relative cursor-pointer border-line/70 bg-surface-recessed/40 py-0 shadow-none transition-colors duration-150 hover:border-web/40 hover:bg-surface-recessed',
         className
       )}
       onClick={handleCardClick}
     >
-      <CardContent className="px-3 py-1">
+      <CardContent className="px-3.5 py-3">
         {/* Header with status indicator */}
         <div className="flex items-start justify-between gap-3 mb-1">
           <div className="flex-1 min-w-0">
@@ -277,7 +277,7 @@ function SourceCardImpl({
             {/* Title */}
             <div className={cn('mb-1.5', !isCompleted && 'mb-1')}>
               <h4
-                className="text-sm font-medium leading-tight line-clamp-2 break-all pr-6"
+                className="line-clamp-2 break-all pr-6 text-[13px] font-semibold leading-snug"
                 title={title}
               >
                 {title}
@@ -300,7 +300,7 @@ function SourceCardImpl({
             )}
 
             {/* One-line metadata row: type + meta in a single muted line */}
-            <div className="flex items-center gap-1.5 flex-wrap text-xs text-muted-foreground min-w-0">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] text-ink-faint">
               <span className="inline-flex items-center gap-1">
                 <SourceTypeIcon className="h-3 w-3" />
                 {sourceType === 'link' ? t('sources.addUrl') : sourceType === 'upload' ? t('sources.uploadFile') : t('sources.enterText')}
@@ -442,7 +442,7 @@ function SourceCardImpl({
             </div>
             <div className="w-full bg-muted rounded-full h-1.5">
               <div
-                className="bg-teal h-1.5 rounded-full transition-all duration-300"
+                className="bg-ai h-1.5 rounded-full transition-all duration-300"
                 style={{ width: `${statusData.processing_info.progress as number}%` }}
               />
             </div>

@@ -77,7 +77,9 @@ export function NotebookList({
           </Button>
         )}
         <h2 className="font-display text-lg font-semibold tracking-tight">{title}</h2>
-        <span className="text-sm text-muted-foreground">({notebooks.length})</span>
+        <span className="rounded-full border border-line bg-surface-recessed px-2 py-0.5 font-mono text-[11px] text-ink-faint">
+          {notebooks.length}
+        </span>
       </div>
 
       {isExpanded && (
@@ -88,7 +90,7 @@ export function NotebookList({
             ))}
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3">
             {notebooks.map((notebook) => (
               <NotebookCard key={notebook.id} notebook={notebook} />
             ))}

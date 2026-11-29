@@ -10,11 +10,11 @@ export default function AdvancedPage() {
   return (
     <AppShell>
       <div className="flex-1 overflow-y-auto">
-        <div className="p-6">
-          <div className="max-w-4xl mx-auto space-y-6">
+        <div className="mx-auto w-full max-w-4xl px-6 py-7 lg:px-8">
+          <div className="space-y-6">
             <div>
-              <h1 className="font-display text-2xl font-bold tracking-tight">{t('advanced.title')}</h1>
-              <p className="text-muted-foreground mt-2">
+              <h1 className="font-display text-[2rem] font-bold leading-tight tracking-[-0.03em]">{t('advanced.title')}</h1>
+              <p className="mt-1.5 text-sm text-ink-soft">
                 {t('advanced.desc')}
               </p>
             </div>

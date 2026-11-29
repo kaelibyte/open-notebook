@@ -96,18 +96,18 @@ export function RecentlyViewed({ limit = 12 }: RecentlyViewedProps) {
               <Link
                 key={`${item.type}-${item.id}`}
                 href={getItemHref(item)}
-                className="group flex items-center gap-3 rounded-md border bg-card px-3 py-2 card-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="group flex items-center gap-3 rounded-lg border border-line bg-card px-3.5 py-3 shadow-soft card-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <div
-                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-muted ${
-                    item.type === 'notebook' ? 'text-teal' : 'text-sage'
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line/70 bg-surface-recessed ${
+                    item.type === 'notebook' ? 'text-ai' : 'text-web'
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5" />
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex min-w-0 items-center gap-2">
-                    <p className="truncate text-sm font-medium">{item.title}</p>
+                    <p className="truncate text-[13px] font-semibold">{item.title}</p>
                     <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                       {typeLabel}
                     </span>

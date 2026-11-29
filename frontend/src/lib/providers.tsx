@@ -30,10 +30,10 @@ const TYPE_ICONS: Record<ModelType, React.ReactNode> = {
 const FALLBACK_TYPE_ICON: React.ReactNode = <Box className="h-3 w-3" />
 
 const TYPE_COLORS: Record<ModelType, string> = {
-  language: 'bg-teal-tint text-teal',
-  embedding: 'bg-plum-tint text-plum',
-  text_to_speech: 'bg-gold-tint text-gold',
-  speech_to_text: 'bg-sage-tint text-sage',
+  language: 'bg-ai-tint text-ai',
+  embedding: 'bg-video-tint text-video',
+  text_to_speech: 'bg-note-tint text-note',
+  speech_to_text: 'bg-web-tint text-web',
 }
 
 export const TYPE_COLOR_INACTIVE = 'bg-muted text-muted-foreground opacity-50'

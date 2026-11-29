@@ -162,11 +162,11 @@ export default function NotebookPage() {
   return (
     <AppShell>
       <div className="flex flex-col flex-1 min-h-0">
-        <div className="flex-shrink-0 p-6 pb-0">
+        <div className="flex-shrink-0 px-6 pb-0 pt-6 lg:px-8">
           <NotebookHeader notebook={notebook} />
         </div>
 
-        <div className="flex-1 p-6 pt-6 overflow-x-auto flex flex-col">
+        <div className="flex flex-1 flex-col overflow-x-auto px-6 pb-6 pt-6 lg:px-8">
           {/* Mobile: Tabbed interface - only render on mobile to avoid double-mounting */}
           {!isDesktop && (
             <>
@@ -230,7 +230,7 @@ export default function NotebookPage() {
 
           {/* Desktop: Collapsible columns layout */}
           <div className={cn(
-            'hidden lg:flex h-full min-h-0 gap-6 transition-all duration-150',
+            'hidden h-full min-h-0 gap-5 transition-all duration-150 lg:flex',
             'flex-row'
           )}>
             {/* Sources Column */}

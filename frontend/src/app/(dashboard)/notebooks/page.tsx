@@ -6,7 +6,7 @@ import { AppShell } from '@/components/layout/AppShell'
 import { NotebookList } from './components/NotebookList'
 import { RecentlyViewed } from './components/RecentlyViewed'
 import { Button } from '@/components/ui/button'
-import { Plus, RefreshCw, LayoutGrid, List } from 'lucide-react'
+import { Plus, RefreshCw, LayoutGrid, List, Search } from 'lucide-react'
 import { useNotebooks } from '@/lib/hooks/use-notebooks'
 import { CreateNotebookDialog } from '@/components/notebooks/CreateNotebookDialog'
 import { Input } from '@/components/ui/input'
@@ -54,55 +54,63 @@ export default function NotebooksPage() {
   return (
     <AppShell>
       <div className="flex-1 overflow-y-auto">
-        <div className="p-6 space-y-6">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-4">
-            <h1 className="font-display text-2xl font-bold tracking-tight">{t('notebooks.title')}</h1>
-            <Button variant="outline" size="sm" onClick={() => refetch()}>
-              <RefreshCw className="h-4 w-4" />
-            </Button>
-          </div>
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
-            <div className="flex items-center rounded-md border p-0.5">
-              <Button
-                variant={viewMode === 'tile' ? 'secondary' : 'ghost'}
-                size="sm"
-                onClick={() => setViewMode('tile')}
-                aria-label={t('notebooks.tileView')}
-                aria-pressed={viewMode === 'tile'}
-                title={t('notebooks.tileView')}
-              >
-                <LayoutGrid className="h-4 w-4" />
-              </Button>
-              <Button
-                variant={viewMode === 'list' ? 'secondary' : 'ghost'}
-                size="sm"
-                onClick={() => setViewMode('list')}
-                aria-label={t('notebooks.listView')}
-                aria-pressed={viewMode === 'list'}
-                title={t('notebooks.listView')}
-              >
-                <List className="h-4 w-4" />
+        <div className="mx-auto w-full max-w-[1440px] px-6 py-7 lg:px-8">
+        <div className="relative mb-8 flex flex-col gap-5">
+          <div aria-hidden className="pointer-events-none absolute -top-16 right-10 h-48 w-[28rem] rounded-full bg-brand opacity-[0.08] blur-3xl" />
+          <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
+            <div className="flex items-center gap-3">
+              <h1 className="font-display text-[2rem] font-bold leading-tight tracking-[-0.03em]">{t('notebooks.title')}</h1>
+              <Button variant="ghost" size="icon" onClick={() => refetch()} aria-label={t('common.refresh')} title={t('common.refresh')} className="mt-1 text-ink-faint hover:text-foreground">
+                <RefreshCw className="h-4 w-4" />
               </Button>
             </div>
-            <Input
-              id="notebook-search"
-              name="notebook-search"
-              value={searchTerm}
-              onChange={(event) => setSearchTerm(event.target.value)}
-              placeholder={t('notebooks.searchPlaceholder')}
-              autoComplete="off"
-              aria-label={t('common.accessibility.searchNotebooks') || "Search notebooks"}
-              className="w-full sm:w-64"
-            />
-            <Button onClick={() => setCreateDialogOpen(true)}>
-              <Plus className="h-4 w-4 mr-2" />
-              {t('notebooks.newNotebook')}
-            </Button>
+            <div className="flex w-full flex-wrap items-center gap-2.5 md:w-auto md:justify-end">
+              <div className="flex items-center gap-0.5 rounded-full border border-line bg-surface-recessed p-1">
+                <Button
+                  variant={viewMode === 'tile' ? 'secondary' : 'ghost'}
+                  size="sm"
+                  onClick={() => setViewMode('tile')}
+                  aria-label={t('notebooks.tileView')}
+                  aria-pressed={viewMode === 'tile'}
+                  title={t('notebooks.tileView')}
+                  className={viewMode === 'tile' ? 'bg-surface shadow-soft' : 'bg-transparent'}
+                >
+                  <LayoutGrid className="h-4 w-4" />
+                </Button>
+                <Button
+                  variant={viewMode === 'list' ? 'secondary' : 'ghost'}
+                  size="sm"
+                  onClick={() => setViewMode('list')}
+                  aria-label={t('notebooks.listView')}
+                  aria-pressed={viewMode === 'list'}
+                  title={t('notebooks.listView')}
+                  className={viewMode === 'list' ? 'bg-surface shadow-soft' : 'bg-transparent'}
+                >
+                  <List className="h-4 w-4" />
+                </Button>
+              </div>
+              <div className="relative w-full md:w-auto">
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-faint" />
+                <Input
+                  id="notebook-search"
+                  name="notebook-search"
+                  value={searchTerm}
+                  onChange={(event) => setSearchTerm(event.target.value)}
+                  placeholder={t('notebooks.searchPlaceholder')}
+                  autoComplete="off"
+                  aria-label={t('common.accessibility.searchNotebooks') || "Search notebooks"}
+                  className="h-10 w-full rounded-full pl-10 pr-4 md:w-64"
+                />
+              </div>
+              <Button onClick={() => setCreateDialogOpen(true)}>
+                <Plus className="h-4 w-4 mr-2" />
+                {t('notebooks.newNotebook')}
+              </Button>
+            </div>
           </div>
         </div>
-        
-        <div className="space-y-8">
+
+        <div className="space-y-9">
           {!isSearching && <RecentlyViewed />}
 
           <NotebookList 

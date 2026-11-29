@@ -83,7 +83,7 @@ export function SpeakerProfilesPanel({
       </div>
 
       {sortedProfiles.length === 0 ? (
-        <div className="rounded-md border border-dashed p-8 text-center text-sm text-muted-foreground">
+        <div className="rounded-md border border-line bg-surface-recessed/40 p-8 text-center text-sm text-muted-foreground">
           {t('podcasts.noSpeakerProfiles')}
         </div>
       ) : (

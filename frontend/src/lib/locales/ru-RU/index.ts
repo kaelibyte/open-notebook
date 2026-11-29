@@ -28,6 +28,8 @@ export const ruRU = {
     quickActions: "Быстрые действия",
     quickActionsDesc: "Навигация, поиск, запрос, тема",
     appName: "Open Notebook",
+    collapseSidebar: "Свернуть боковую панель",
+    expandSidebar: "Развернуть боковую панель",
     add: "Добавить",
     remove: "Удалить",
     confirm: "Подтвердить",
@@ -486,7 +488,6 @@ export const ruRU = {
   },
   searchPage: {
     askAndSearch: "Запрос и поиск",
-    chooseAMode: "Выберите режим",
     askBeta: "Запрос (бета)",
     search: "Поиск",
     askYourKb: "Спросите базу знаний (бета)",
@@ -601,7 +602,6 @@ export const ruRU = {
     noProfilesFound: "Профили эпизодов не найдены. Создайте профиль перед генерацией подкаста.",
     listTitle: "Подкасты",
     listDesc: "Отслеживайте сгенерированные эпизоды и управляйте профилями.",
-    chooseAView: "Выберите представление",
     episodesTab: "Эпизоды",
     templatesTab: "Профили",
     overviewTitle: "Обзор эпизодов",
@@ -881,7 +881,6 @@ export const ruRU = {
   transformations: {
     title: "Трансформации",
     desc: "Трансформации — это промпты, которые LLM использует для обработки источника и извлечения инсайтов, резюме и т.д.",
-    workspace: "Выберите рабочее пространство",
     playground: "Песочница",
     defaultPrompt: "Промпт трансформации по умолчанию",
     defaultPromptDesc: "Этот текст будет добавлен ко всем промптам трансформаций",

@@ -591,7 +591,7 @@ function SourceDetailContentInner({
             <section>
               <div className="flex items-center justify-between">
                 <h3 className="flex items-center gap-2 text-[15.5px] font-medium">
-                  <Lightbulb className="h-4 w-4 text-teal" />
+                  <Lightbulb className="h-4 w-4 text-ai" />
                   {t('common.insights')}
                   <span className="font-mono text-xs text-muted-foreground">{insights.length}</span>
                 </h3>
@@ -606,7 +606,7 @@ function SourceDetailContentInner({
                   htmlFor="transformation-select"
                   className="mb-3 text-sm font-medium flex items-center gap-2"
                 >
-                  <Sparkles className="h-4 w-4 text-teal" />
+                  <Sparkles className="h-4 w-4 text-ai" />
                   {t('sources.generateNewInsight')}
                 </Label>
                 <div className="flex gap-2">
@@ -663,8 +663,8 @@ function SourceDetailContentInner({
                   {insights.map((insight) => (
                     <div key={insight.id} className="py-4">
                       <div className="flex items-center gap-2">
-                        <span className="h-1.5 w-1.5 rounded-full bg-teal" aria-hidden="true" />
-                        <span className="text-xs font-medium uppercase tracking-wide text-teal">
+                        <span className="h-1.5 w-1.5 rounded-full bg-ai" aria-hidden="true" />
+                        <span className="text-xs font-medium uppercase tracking-wide text-ai">
                           {insight.insight_type}
                         </span>
                       </div>

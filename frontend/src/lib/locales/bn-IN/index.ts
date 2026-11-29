@@ -28,6 +28,8 @@ export const bnIN = {
     quickActions: "দ্রুত ক্রিয়া",
     quickActionsDesc: "নেভিগেশন, অনুসন্ধান, প্রশ্ন, থিম",
     appName: "ওপেন নোটবুক",
+    collapseSidebar: "সাইডবার সংকুচিত করুন",
+    expandSidebar: "সাইডবার প্রসারিত করুন",
     add: "যোগ করুন",
     remove: "সরান",
     confirm: "নিশ্চিত করুন",
@@ -486,7 +488,6 @@ export const bnIN = {
   },
   searchPage: {
     askAndSearch: "জিজ্ঞাসা ও অনুসন্ধান",
-    chooseAMode: "একটি মোড বেছে নিন",
     askBeta: "জিজ্ঞাসা (বেটা)",
     search: "অনুসন্ধান",
     askYourKb: "আপনার জ্ঞানভান্ডার জিজ্ঞাসা করুন (বেটা)",
@@ -601,7 +602,6 @@ export const bnIN = {
     noProfilesFound: "কোন এপিসোড প্রোফাইল পাওয়া যায়নি। পডকাস্ট তৈরির আগে একটি এপিসোড প্রোফাইল তৈরি করুন।",
     listTitle: "পডকাস্ট",
     listDesc: "তৈরি করা এপিসোড ট্র্যাক করুন এবং পুনঃব্যবহারযোগ্য প্রোফাইল পরিচালনা করুন।",
-    chooseAView: "একটি ভিউ বেছে নিন",
     episodesTab: "এপিসোড",
     templatesTab: "প্রোফাইল",
     overviewTitle: "এপিসোড ওভারভিউ",
@@ -882,7 +882,6 @@ export const bnIN = {
   transformations: {
     title: "ট্রান্সফরমেশন",
     desc: "ট্রান্সফরমেশনগুলি হল প্রম্পট যা LLM দ্বারা একটি উৎস প্রক্রিয়া করতে এবং অন্তর্দৃষ্টি, সারাংশ ইত্যাদি বের করতে ব্যবহৃত হবে।",
-    workspace: "একটি ওয়ার্কস্পেস বেছে নিন",
     playground: "খেলার জায়গা",
     defaultPrompt: "ডিফল্ট ট্রান্সফরমেশন প্রম্পট",
     defaultPromptDesc: "এটি আপনার সব ট্রান্সফরমেশন প্রম্পটে যোগ করা হবে",

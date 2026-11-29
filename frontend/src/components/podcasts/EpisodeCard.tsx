@@ -58,7 +58,7 @@ const getSTATUS_META = (t: TFunction): Record<
   },
   completed: {
     label: t('podcasts.completedLabel'),
-    className: 'bg-fern-tint text-fern border-fern/30',
+    className: 'bg-action-tint text-action border-action/30',
   },
   failed: {
     label: t('podcasts.failedLabel'),
@@ -70,11 +70,11 @@ const getSTATUS_META = (t: TFunction): Record<
   },
   pending: {
     label: t('podcasts.pendingLabel'),
-    className: 'bg-teal-tint text-teal border-teal/30',
+    className: 'bg-ai-tint text-ai border-ai/30',
   },
   submitted: {
     label: t('podcasts.pendingLabel'),
-    className: 'bg-teal-tint text-teal border-teal/30',
+    className: 'bg-ai-tint text-ai border-ai/30',
   },
   unknown: {
     label: t('common.unknown'),

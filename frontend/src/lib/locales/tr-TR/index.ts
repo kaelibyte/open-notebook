@@ -28,6 +28,8 @@ export const trTR = {
     quickActions: "Hızlı eylemler",
     quickActionsDesc: "Gezinme, arama, sor, tema",
     appName: "Open Notebook",
+    collapseSidebar: "Kenar çubuğunu daralt",
+    expandSidebar: "Kenar çubuğunu genişlet",
     add: "Ekle",
     remove: "Kaldır",
     confirm: "Onayla",
@@ -486,7 +488,6 @@ export const trTR = {
   },
   searchPage: {
     askAndSearch: "Sor ve Ara",
-    chooseAMode: "Bir mod seçin",
     askBeta: "Sor (beta)",
     search: "Ara",
     askYourKb: "Bilgi Tabanınıza Sorun (beta)",
@@ -601,7 +602,6 @@ export const trTR = {
     noProfilesFound: "Bölüm profili bulunamadı. Podcast oluşturmadan önce bir bölüm profili oluşturun.",
     listTitle: "Podcastler",
     listDesc: "Oluşturulan bölümleri takip edin ve yeniden kullanılabilir profilleri yönetin.",
-    chooseAView: "Bir görünüm seçin",
     episodesTab: "Bölümler",
     templatesTab: "Profiller",
     overviewTitle: "Bölümlere genel bakış",
@@ -881,7 +881,6 @@ export const trTR = {
   transformations: {
     title: "Dönüşümler",
     desc: "Dönüşümler, yapay zekanın bir kaynağı işlemek ve içgörüler, özetler vb. çıkarmak için kullanacağı istemllerdir.",
-    workspace: "Çalışma alanı seçin",
     playground: "Oyun Alanı",
     defaultPrompt: "Varsayılan Dönüşüm İstemi",
     defaultPromptDesc: "Bu, tüm dönüşüm istemlerinize eklenecek",

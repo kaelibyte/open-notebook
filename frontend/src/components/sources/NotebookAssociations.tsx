@@ -172,7 +172,7 @@ export function NotebookAssociations({
                           {notebook.name}
                         </h4>
                         {isCurrentlyLinked && !hasChanges && (
-                          <Check className="h-4 w-4 text-fern" />
+                          <Check className="h-4 w-4 text-action" />
                         )}
                       </div>
                       {notebook.description && (

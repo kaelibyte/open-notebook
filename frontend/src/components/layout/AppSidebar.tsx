@@ -22,10 +22,10 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { ThemeToggle } from '@/components/common/ThemeToggle'
+import { BrandMark } from '@/components/common/BrandMark'
 import { LanguageToggle } from '@/components/common/LanguageToggle'
 import type { TFunction } from 'i18next'
 import { useTranslation } from '@/lib/hooks/use-translation'
-import { Separator } from '@/components/ui/separator'
 import {
   Book,
   Search,
@@ -36,6 +36,7 @@ import {
   LogOut,
   ChevronLeft,
   Menu,
+  X,
   FileText,
   Plus,
   Wrench,
@@ -46,20 +47,20 @@ const getNavigation = (t: TFunction) => [
   {
     title: t('navigation.collect'),
     items: [
-      { name: t('navigation.sources'), href: '/sources', icon: FileText, iconClass: 'text-sage' },
+      { name: t('navigation.sources'), href: '/sources', icon: FileText, iconClass: 'text-web' },
     ],
   },
   {
     title: t('navigation.process'),
     items: [
-      { name: t('navigation.notebooks'), href: '/notebooks', icon: Book, iconClass: 'text-teal' },
+      { name: t('navigation.notebooks'), href: '/notebooks', icon: Book, iconClass: 'text-ai' },
       { name: t('navigation.askAndSearch'), href: '/search', icon: Search, iconClass: undefined },
     ],
   },
   {
     title: t('navigation.create'),
     items: [
-      { name: t('navigation.podcasts'), href: '/podcasts', icon: Mic, iconClass: 'text-mauve' },
+      { name: t('navigation.podcasts'), href: '/podcasts', icon: Mic, iconClass: 'text-video' },
     ],
   },
   {
@@ -73,20 +74,15 @@ const getNavigation = (t: TFunction) => [
   },
 ] as const
 
-// The tri-hue mark recomposed in the owned palette: fern / gold / teal.
-function LogoPebbles({ className }: { className?: string }) {
-  return (
-    <span className={cn('flex items-center gap-[3px]', className)} aria-hidden="true">
-      <span className="size-[9px] rounded-[3px] bg-fern" />
-      <span className="size-[9px] rounded-[3px] bg-gold" />
-      <span className="size-[9px] rounded-[3px] bg-teal" />
-    </span>
-  )
-}
-
 type CreateTarget = 'source' | 'notebook' | 'podcast'
 
-export function AppSidebar() {
+export function AppSidebar({
+  onClose,
+  onNavigate,
+}: {
+  onClose?: () => void
+  onNavigate?: () => void
+} = {}) {
   const { t } = useTranslation()
   const navigation = getNavigation(t)
   const pathname = usePathname()
@@ -118,7 +114,7 @@ export function AppSidebar() {
       openSourceDialog()
     } else if (target === 'notebook') {
       openNotebookDialog()
-    } else if (target === 'podcast') {
+    } else {
       openPodcastDialog()
     }
   }
@@ -127,8 +123,8 @@ export function AppSidebar() {
     <TooltipProvider delayDuration={0}>
       <div
         className={cn(
-          'app-sidebar flex h-full flex-col bg-sidebar border-sidebar-border border-r transition-all duration-300',
-          isCollapsed ? 'w-16' : 'w-64'
+          'app-sidebar flex h-full flex-col overflow-hidden rounded-2xl border border-line bg-sidebar shadow-soft transition-[width] duration-300 ease-[cubic-bezier(0.2,0,0.2,1)]',
+          isCollapsed ? 'w-[72px]' : 'w-[260px]'
         )}
       >
         <div
@@ -138,50 +134,59 @@ export function AppSidebar() {
           )}
         >
           {isCollapsed ? (
-            <div className="relative flex items-center justify-center w-full">
-              <LogoPebbles className="flex-col gap-[3px] transition-opacity group-hover:opacity-0" />
+            <div className="relative flex w-full items-center justify-center">
+              <BrandMark className="transition-opacity group-hover:opacity-0" />
               <Button
                 variant="ghost"
-                size="sm"
+                size="icon"
                 onClick={toggleCollapse}
-                className="absolute text-sidebar-foreground hover:bg-sidebar-accent opacity-0 group-hover:opacity-100 transition-opacity"
+                className="absolute text-ink-soft opacity-0 transition-opacity group-hover:opacity-100"
+                aria-label={t('common.expandSidebar')}
               >
                 <Menu className="h-4 w-4" />
               </Button>
             </div>
           ) : (
             <>
-              <div className="flex items-center gap-2.5">
-                <LogoPebbles />
-                <span className="font-display text-[15px] font-bold tracking-tight text-sidebar-foreground">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <BrandMark />
+                <span className="truncate font-display text-[15px] font-bold tracking-tight text-foreground">
                   {t('common.appName')}
                 </span>
               </div>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={toggleCollapse}
-                className="text-sidebar-foreground hover:bg-sidebar-accent"
-                data-testid="sidebar-toggle"
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </Button>
+              {onClose ? (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={onClose}
+                  className="size-8 text-ink-faint hover:text-foreground"
+                  aria-label={t('common.close')}
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              ) : (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={toggleCollapse}
+                  className="size-8 text-ink-faint hover:text-foreground"
+                  data-testid="sidebar-toggle"
+                  aria-label={t('common.collapseSidebar')}
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </Button>
+              )}
             </>
           )}
         </div>
 
         <nav
           className={cn(
-            'flex-1 space-y-1 py-4',
+            'flex-1 space-y-1 overflow-y-auto py-3',
             isCollapsed ? 'px-2' : 'px-3'
           )}
         >
-          <div
-            className={cn(
-              'mb-4',
-              isCollapsed ? 'px-0' : 'px-3'
-            )}
-          >
+          <div className={cn('mb-4', isCollapsed ? 'px-0' : 'px-1')}>
             <DropdownMenu open={createMenuOpen} onOpenChange={setCreateMenuOpen}>
               {isCollapsed ? (
                 <Tooltip>
@@ -190,25 +195,24 @@ export function AppSidebar() {
                       <Button
                         onClick={() => setCreateMenuOpen(true)}
                         variant="default"
-                        size="sm"
-                        className="w-full justify-center px-2 font-display font-bold"
+                        size="icon"
+                        className="w-full"
                         aria-label={t('common.create')}
                       >
                         <Plus className="h-4 w-4" />
                       </Button>
                     </DropdownMenuTrigger>
                   </TooltipTrigger>
-                   <TooltipContent side="right">{t('common.create')}</TooltipContent>
+                  <TooltipContent side="right">{t('common.create')}</TooltipContent>
                 </Tooltip>
               ) : (
                 <DropdownMenuTrigger asChild>
                   <Button
                     onClick={() => setCreateMenuOpen(true)}
                     variant="default"
-                    size="sm"
-                    className="w-full justify-start font-display font-bold"
-                   >
-                    <Plus className="h-4 w-4 mr-2" />
+                    className="h-10 w-full justify-start"
+                  >
+                    <Plus className="h-4 w-4" />
                     {t('common.create')}
                   </Button>
                 </DropdownMenuTrigger>
@@ -226,7 +230,7 @@ export function AppSidebar() {
                   }}
                   className="gap-2"
                 >
-                   <FileText className="h-4 w-4" />
+                  <FileText className="h-4 w-4 text-web" />
                   {t('common.source')}
                 </DropdownMenuItem>
                 <DropdownMenuItem
@@ -236,7 +240,7 @@ export function AppSidebar() {
                   }}
                   className="gap-2"
                 >
-                   <Book className="h-4 w-4" />
+                  <Book className="h-4 w-4 text-ai" />
                   {t('common.notebook')}
                 </DropdownMenuItem>
                 <DropdownMenuItem
@@ -246,93 +250,93 @@ export function AppSidebar() {
                   }}
                   className="gap-2"
                 >
-                   <Mic className="h-4 w-4" />
+                  <Mic className="h-4 w-4 text-video" />
                   {t('common.podcast')}
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
 
-          {navigation.map((section, index) => (
-            <div key={section.title}>
-              {index > 0 && (
-                <Separator className="my-3" />
+          {navigation.map((section) => (
+            <div key={section.title} className="mb-1 space-y-1">
+              {!isCollapsed && (
+                <h3 className="mb-1.5 px-3 text-[10px] font-semibold uppercase tracking-[0.16em] text-ink-faint">
+                  {section.title}
+                </h3>
               )}
-              <div className="space-y-1">
-                {!isCollapsed && (
-                  <h3 className="mb-1.5 px-3 text-[10.5px] font-bold uppercase tracking-[0.14em] text-sidebar-foreground/40">
-                    {section.title}
-                  </h3>
-                )}
 
-                {section.items.map((item) => {
-                  const isActive = item.href === activeHref
-                  const button = (
-                    <Button
-                      variant="ghost"
+              {section.items.map((item) => {
+                const isActive = item.href === activeHref
+                const button = (
+                  <Button
+                    variant="ghost"
+                    className={cn(
+                      'relative w-full gap-2.5 rounded-full text-[13px]',
+                      isActive
+                        ? 'bg-action-tint font-semibold text-foreground shadow-[inset_0_0_0_1px_var(--line)] hover:bg-action-tint'
+                        : 'font-medium text-ink-soft hover:text-foreground',
+                      isCollapsed ? 'justify-center px-2' : 'justify-start px-3'
+                    )}
+                  >
+                    <item.icon
                       className={cn(
-                        'w-full gap-2.5 text-[13px] font-medium text-sidebar-foreground/80 sidebar-menu-item relative',
-                        isActive &&
-                          'bg-popover font-semibold text-sidebar-foreground ring-1 ring-inset ring-border before:absolute before:-left-1.5 before:top-[7px] before:bottom-[7px] before:w-[3px] before:rounded-[2px] before:bg-fern',
-                        isCollapsed ? 'justify-center px-2' : 'justify-start'
+                        'h-4 w-4 shrink-0 transition-colors',
+                        isActive ? 'text-action-bright' : cn('opacity-90', item.iconClass)
                       )}
-                    >
-                      <item.icon className={cn('h-4 w-4 opacity-85', item.iconClass)} />
-                      {!isCollapsed && <span>{item.name}</span>}
-                    </Button>
-                  )
+                    />
+                    {!isCollapsed && <span className="truncate">{item.name}</span>}
+                  </Button>
+                )
 
-                  if (isCollapsed) {
-                    return (
-                      <Tooltip key={item.name}>
-                        <TooltipTrigger asChild>
-                          <Link href={item.href}>
-                            {button}
-                          </Link>
-                        </TooltipTrigger>
-                        <TooltipContent side="right">{item.name}</TooltipContent>
-                      </Tooltip>
-                    )
-                  }
-
+                if (isCollapsed) {
                   return (
-                    <Link key={item.name} href={item.href}>
-                      {button}
-                    </Link>
+                    <Tooltip key={item.name}>
+                      <TooltipTrigger asChild>
+                        <Link href={item.href} onClick={onNavigate} aria-current={isActive ? 'page' : undefined}>
+                          {button}
+                        </Link>
+                      </TooltipTrigger>
+                      <TooltipContent side="right">{item.name}</TooltipContent>
+                    </Tooltip>
                   )
-                })}
-              </div>
+                }
+
+                return (
+                  <Link
+                    key={item.name}
+                    href={item.href}
+                    onClick={onNavigate}
+                    aria-current={isActive ? 'page' : undefined}
+                  >
+                    {button}
+                  </Link>
+                )
+              })}
             </div>
           ))}
         </nav>
 
         <div
           className={cn(
-            'border-t border-sidebar-border p-3 space-y-2',
+            'border-t border-line/70 p-3',
             isCollapsed && 'px-2'
           )}
         >
-          {/* Command Palette hint */}
           {!isCollapsed && (
-            <div className="px-3 py-1.5 text-xs text-sidebar-foreground/60">
-              <div className="flex items-center justify-between">
-                 <span className="flex items-center gap-1.5">
-                  <Command className="h-3 w-3" />
-                  {t('common.quickActions')}
-                </span>
-                <kbd className="pointer-events-none inline-flex h-5 select-none items-center gap-1 rounded border bg-muted px-1.5 font-mono text-[10px] font-medium text-muted-foreground">
-                  {isMac ? <span className="text-xs">⌘</span> : <span>Ctrl+</span>}K
-                </kbd>
-              </div>
-               <p className="mt-1 text-[10px] text-sidebar-foreground/40">
-                {t('common.quickActionsDesc')}
-              </p>
+            <div className="mb-2 flex items-center justify-between rounded-lg bg-surface/50 px-3 py-2 text-[11px] text-ink-faint">
+              <span className="flex items-center gap-1.5">
+                <Command className="h-3 w-3" />
+                {t('common.quickActions')}
+              </span>
+              <kbd className="pointer-events-none inline-flex h-5 select-none items-center gap-1 rounded-md border border-line bg-surface-sunken px-1.5 font-mono text-[10px] font-medium text-ink-soft">
+                {isMac ? <span className="text-xs">⌘</span> : <span>Ctrl+</span>}K
+              </kbd>
             </div>
           )}
 
-           <div
+          <div
             className={cn(
-              'flex flex-col gap-2',
+              'flex flex-col gap-1.5',
               isCollapsed ? 'items-center' : 'items-stretch'
             )}
           >
@@ -357,37 +361,44 @@ export function AppSidebar() {
               </>
             ) : (
               <>
-                <ThemeToggle />
-                <LanguageToggle />
+                <div className="flex items-stretch gap-1.5">
+                  <div className="min-w-0 flex-1">
+                    <ThemeToggle />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <LanguageToggle />
+                  </div>
+                </div>
               </>
             )}
-          </div>
 
-          {isCollapsed ? (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="outline"
-                  className="w-full justify-center sidebar-menu-item"
-                  onClick={logout}
-                  aria-label={t('common.signOut')}
-                >
-                  <LogOut className="h-4 w-4" />
-                </Button>
-              </TooltipTrigger>
-               <TooltipContent side="right">{t('common.signOut')}</TooltipContent>
-            </Tooltip>
-          ) : (
-            <Button
-              variant="outline"
-              className="w-full justify-start gap-2 sidebar-menu-item"
-              onClick={logout}
-              aria-label={t('common.signOut')}
-             >
-              <LogOut className="h-4 w-4" />
-              {t('common.signOut')}
-            </Button>
-          )}
+            {isCollapsed ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="w-full text-ink-faint hover:text-destructive"
+                    onClick={logout}
+                    aria-label={t('common.signOut')}
+                  >
+                    <LogOut className="h-4 w-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="right">{t('common.signOut')}</TooltipContent>
+              </Tooltip>
+            ) : (
+              <Button
+                variant="ghost"
+                className="w-full justify-start gap-2 px-3 text-ink-faint hover:text-destructive"
+                onClick={logout}
+                aria-label={t('common.signOut')}
+              >
+                <LogOut className="h-4 w-4" />
+                {t('common.signOut')}
+              </Button>
+            )}
+          </div>
         </div>
       </div>
     </TooltipProvider>

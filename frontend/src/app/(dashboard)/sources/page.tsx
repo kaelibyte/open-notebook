@@ -316,50 +316,52 @@ export default function SourcesPage() {
     }
 
     return (<>
-      <div className="flex flex-col h-full w-full max-w-none px-6 py-6">
-        <div className="mb-6 flex-shrink-0">
-          <h1 className="font-display text-2xl font-bold tracking-tight">{t('sources.allSources')}</h1>
-          <p className="mt-2 text-muted-foreground">
-            {t('sources.allSourcesDesc')}
-          </p>
+      <div className="mx-auto flex h-full w-full max-w-[1440px] flex-col px-6 py-7 lg:px-8">
+        <div className="mb-6 flex flex-shrink-0 flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="font-display text-[2rem] font-bold leading-tight tracking-[-0.03em]">{t('sources.allSources')}</h1>
+            <p className="mt-1.5 max-w-2xl text-sm text-ink-soft">
+              {t('sources.allSourcesDesc')}
+            </p>
+          </div>
         </div>
 
-        <div ref={scrollContainerRef} className="flex-1 rounded-md border overflow-auto">
+        <div ref={scrollContainerRef} className="flex-1 overflow-auto rounded-xl border border-line bg-card shadow-soft">
           <table
             ref={tableRef}
             tabIndex={0}
-            className="w-full min-w-[920px] outline-none table-fixed"
+            className="w-full min-w-[920px] table-fixed outline-none"
           >
             <colgroup>
               <col className="w-[120px]" />
               <col className="w-auto" />
-              <col className="w-[140px]" />
-              <col className="w-[140px]" />
+              <col className="w-[150px]" />
+              <col className="w-[150px]" />
               <col className="w-[110px]" />
               <col className="w-[130px]" />
               <col className="w-[100px]" />
             </colgroup>
-            <thead className="sticky top-0 bg-background z-10">
+            <thead className="sticky top-0 z-10 bg-card">
               <tr className="border-b">
-                <th className="h-12 px-4 text-left align-middle font-medium text-muted-foreground">
+                <th className="h-11 px-4 text-left align-middle text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
                   {renderSortableHeader('type', t('common.type'))}
                 </th>
-                <th className="h-12 px-4 text-left align-middle font-medium text-muted-foreground">
+                <th className="h-11 px-4 text-left align-middle text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
                   {renderSortableHeader('title', t('common.title'))}
                 </th>
-                <th className="h-12 px-4 text-left align-middle font-medium text-muted-foreground hidden sm:table-cell">
+                <th className="hidden h-11 px-4 text-left align-middle text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-faint sm:table-cell">
                   {renderSortableHeader('created', t('common.created_label'))}
                 </th>
-                <th className="h-12 px-4 text-left align-middle font-medium text-muted-foreground hidden sm:table-cell">
+                <th className="hidden h-11 px-4 text-left align-middle text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-faint sm:table-cell">
                   {renderSortableHeader('updated', t('common.updated_label'))}
                 </th>
-                <th className="h-12 px-4 text-center align-middle font-medium text-muted-foreground hidden md:table-cell">
+                <th className="hidden h-11 px-4 text-center align-middle text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-faint md:table-cell">
                   {renderSortableHeader('insights_count', t('sources.insights'), 'center')}
                 </th>
-                <th className="h-12 px-4 text-center align-middle font-medium text-muted-foreground hidden lg:table-cell">
+                <th className="hidden h-11 px-4 text-center align-middle text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-faint lg:table-cell">
                   {renderSortableHeader('embedded', t('sources.embedded'), 'center')}
                 </th>
-                <th className="h-12 px-4 text-right align-middle font-medium text-muted-foreground">
+                <th className="h-11 px-4 text-right align-middle text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-faint">
                   {t('common.actions')}
                 </th>
               </tr>
@@ -371,13 +373,13 @@ export default function SourcesPage() {
                   onClick={() => handleRowClick(index, source.id)}
                   onMouseEnter={() => setSelectedIndex(index)}
                   className={cn(
-                    "border-b transition-colors cursor-pointer",
+                    "group cursor-pointer border-b border-line/70 transition-colors last:border-b-0",
                     selectedIndex === index
-                      ? "bg-accent"
-                      : "hover:bg-[var(--surface-raised)]"
+                      ? "bg-action-tint/60"
+                      : "hover:bg-surface-recessed"
                   )}
                 >
-                  <td className="h-12 px-4">
+                  <td className="h-[54px] px-4">
                     <div className="flex items-center gap-2">
                       <span
                         aria-hidden
@@ -388,7 +390,7 @@ export default function SourcesPage() {
                       </span>
                     </div>
                   </td>
-                  <td className="h-12 px-4">
+                  <td className="h-[54px] px-4">
                     <div className="flex flex-col overflow-hidden">
                       <span className="font-medium truncate">
                         {source.title || t('sources.untitledSource')}
@@ -400,39 +402,39 @@ export default function SourcesPage() {
                       )}
                     </div>
                   </td>
-                  <td className="h-12 px-4 text-muted-foreground text-sm hidden sm:table-cell">
+                  <td className="hidden h-[54px] whitespace-nowrap px-4 text-[13px] text-ink-faint sm:table-cell">
                     {formatDistanceToNow(new Date(source.created), { 
                       addSuffix: true,
                       locale: getDateLocale(language)
                     })}
                   </td>
-                  <td className="h-12 px-4 text-muted-foreground text-sm hidden sm:table-cell">
+                  <td className="hidden h-[54px] whitespace-nowrap px-4 text-[13px] text-ink-faint sm:table-cell">
                     {formatDistanceToNow(new Date(source.updated), {
                       addSuffix: true,
                       locale: getDateLocale(language)
                     })}
                   </td>
-                  <td className="h-12 px-4 text-center hidden md:table-cell">
+                  <td className="hidden h-[54px] px-4 text-center md:table-cell">
                     <span className="text-sm font-medium">{source.insights_count || 0}</span>
                   </td>
-                  <td className="h-12 px-4 text-center hidden lg:table-cell">
+                  <td className="hidden h-[54px] px-4 text-center lg:table-cell">
                     <span
                       className={cn(
-                        "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-medium",
+                        "inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold",
                         source.embedded
-                          ? "bg-fern-tint text-fern-deep dark:text-fern"
+                          ? "bg-action-tint text-on-action-tint"
                           : "bg-muted text-muted-foreground"
                       )}
                     >
                       {source.embedded ? t('sources.yes') : t('sources.no')}
                     </span>
                   </td>
-                  <td className="h-12 px-4 text-right">
+                  <td className="h-[54px] px-4 text-right">
                     <Button
                       variant="ghost"
                       size="icon"
                       onClick={(e) => handleDeleteClick(e, source)}
-                      className="text-destructive hover:text-destructive"
+                      className="text-ink-faint opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
                     >
                       <Trash2 className="h-4 w-4" />
                     </Button>

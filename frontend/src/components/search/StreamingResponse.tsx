@@ -68,7 +68,7 @@ export function StreamingResponse({
             <CardHeader>
               <CollapsibleTrigger className="flex items-center justify-between w-full hover:opacity-80">
                 <CardTitle className="text-base flex items-center gap-2">
-                  <Sparkles className="h-4 w-4 text-teal" />
+                  <Sparkles className="h-4 w-4 text-ai" />
                   {t('common.strategy')}
                 </CardTitle>
                 <ChevronDown className={`h-4 w-4 transition-transform ${strategyOpen ? 'rotate-180' : ''}`} />
@@ -109,7 +109,7 @@ export function StreamingResponse({
             <CardHeader>
               <CollapsibleTrigger className="flex items-center justify-between w-full hover:opacity-80">
                 <CardTitle className="text-base flex items-center gap-2">
-                  <Lightbulb className="h-4 w-4 text-teal" />
+                  <Lightbulb className="h-4 w-4 text-ai" />
                   {t('common.individualAnswers', { count: answers.length })}
                 </CardTitle>
                 <ChevronDown className={`h-4 w-4 transition-transform ${answersOpen ? 'rotate-180' : ''}`} />
@@ -130,10 +130,10 @@ export function StreamingResponse({
 
       {/* Final Answer Section - Always Open */}
       {finalAnswer && (
-        <Card className="border-teal">
+        <Card className="border-ai">
           <CardHeader>
             <CardTitle className="text-base flex items-center gap-2">
-              <CheckCircle className="h-4 w-4 text-teal" />
+              <CheckCircle className="h-4 w-4 text-ai" />
               {t('common.finalAnswer')}
             </CardTitle>
           </CardHeader>

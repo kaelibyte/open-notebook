@@ -28,6 +28,8 @@ export const itIT = {
     quickActions: "Azioni rapide",
     quickActionsDesc: "Navigazione, ricerca, domande, tema",
     appName: "Open Notebook",
+    collapseSidebar: "Comprimi barra laterale",
+    expandSidebar: "Espandi barra laterale",
     add: "Aggiungi",
     remove: "Rimuovi",
     confirm: "Conferma",
@@ -486,7 +488,6 @@ export const itIT = {
   },
   searchPage: {
     askAndSearch: "Chiedi e cerca",
-    chooseAMode: "Scegli una modalità",
     askBeta: "Chiedi (beta)",
     search: "Cerca",
     askYourKb: "Chiedi alla tua base di conoscenza (beta)",
@@ -601,7 +602,6 @@ export const itIT = {
     noProfilesFound: "Nessun profilo episodio trovato. Crea un profilo episodio prima di generare un podcast.",
     listTitle: "Podcast",
     listDesc: "Tieni traccia degli episodi generati e gestisci i profili riutilizzabili.",
-    chooseAView: "Scegli una vista",
     episodesTab: "Episodi",
     templatesTab: "Profili",
     overviewTitle: "Panoramica episodi",
@@ -881,7 +881,6 @@ export const itIT = {
   transformations: {
     title: "Trasformazioni",
     desc: "Le trasformazioni sono prompt che verranno usati dall'LLM per elaborare una fonte ed estrarre approfondimenti, riepiloghi, ecc.",
-    workspace: "Scegli un'area di lavoro",
     playground: "Playground",
     defaultPrompt: "Prompt trasformazione predefinito",
     defaultPromptDesc: "Questo verrà aggiunto a tutti i tuoi prompt di trasformazione",

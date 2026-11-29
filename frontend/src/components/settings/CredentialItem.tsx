@@ -104,7 +104,7 @@ export function CredentialItem({
           <div className="flex items-center gap-1 shrink-0">
             {testResult && (
               testResult.success
-                ? <Check className="h-4 w-4 text-fern" />
+                ? <Check className="h-4 w-4 text-action" />
                 : <X className="h-4 w-4 text-destructive" />
             )}
             <Button

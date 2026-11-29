@@ -1,6 +1,6 @@
 "use client"
 
-// Living styleguide for the "Quiet Green" design foundation.
+// Living styleguide for the "Stitch Studio" design foundation.
 // Dev-only: returns 404 in production builds. Not translated on purpose —
 // this is an internal spec artifact, not user-facing UI.
 
@@ -64,15 +64,15 @@ import { Progress } from "@/components/ui/progress"
 import { Checkbox } from "@/components/ui/checkbox"
 
 const HUES = [
-  ["fern", "acts — THE action green"],
-  ["sage", "web / gathering"],
-  ["gold", "notes & pdf"],
-  ["teal", "AI / system voice"],
-  ["plum", "video"],
-  ["mauve", "audio"],
-  ["slate", "paper / external"],
-  ["violet", "derived insight"],
-  ["clay", "warn / degraded"],
+  ["action", "acts — THE action blue"],
+  ["web", "web / gathering"],
+  ["note", "notes & pdf"],
+  ["ai", "AI / system voice"],
+  ["video", "video"],
+  ["audio", "audio"],
+  ["paper", "paper / external"],
+  ["insight", "derived insight"],
+  ["warn", "warn / degraded"],
 ] as const
 
 const TYPE_HUES = [
@@ -109,13 +109,21 @@ const SHADOWS = [
   ["--shadow-lift", "lift — hover"],
   ["--shadow-pop", "pop — popovers own it"],
   ["--shadow-overlay", "overlay — modal sheets"],
+  ["--shadow-action", "action — primary CTA only"],
+] as const
+
+const GRADIENTS = [
+  ["--gradient-aurora", "aurora — one field per view"],
+  ["--gradient-brand", "brand — mark and one CTA moment"],
+  ["--gradient-veil", "veil — top light on a surface"],
 ] as const
 
 const RADII = [
-  ["--radius-sm", "sm 4px — chips, small buttons"],
-  ["--radius-md", "md 5px — controls, inputs"],
-  ["--radius-lg", "lg 5px — cards"],
-  ["--radius-xl", "xl 6px — panels, overlays"],
+  ["--radius-sm", "sm 8px — chips"],
+  ["--radius-md", "md 12px — controls, inputs"],
+  ["--radius-lg", "lg 16px — cards"],
+  ["--radius-xl", "xl 20px — panels"],
+  ["--radius-2xl", "2xl 24px — dialogs"],
 ] as const
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
@@ -150,11 +158,12 @@ function Sheet() {
       <header className="mb-2 flex items-start justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight">
-            Quiet Green — design foundation
+            Stitch Studio — design foundation
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
-            fern acts · teal speaks · red destroys · warn is clay · color never
-            washes a reading surface · popovers own the one real shadow
+            azure acts · violet speaks · coral destroys · amber warns · color
+            never washes a reading surface · one soft shadow and a hairline of
+            light · gradient is atmosphere, never text
           </p>
         </div>
         <Button
@@ -206,11 +215,11 @@ function Sheet() {
       <SectionTitle>Typography</SectionTitle>
       <div className="space-y-3">
         <div className="font-display text-2xl font-bold">
-          Display — Bricolage Grotesque 700
+          Display — Figtree 700
         </div>
         <div className="text-sm">
-          Body — Instrument Sans. Reading text stays on neutral surfaces;
-          color is information, never decoration.
+          Body — Figtree. One family for a task surface; reading text stays on
+          neutral surfaces, color is information, never decoration.
         </div>
         <div className="font-mono text-xs">
           Mono — Spline Sans Mono · for data, not prose · 128 chunks · 04:32
@@ -222,7 +231,7 @@ function Sheet() {
         {TYPE_HUES.map((t) => (
           <span
             key={t}
-            className="inline-flex items-center gap-1.5 rounded-sm border bg-popover px-2 py-0.5 text-xs font-medium"
+            className="inline-flex items-center gap-1.5 rounded-full border border-line bg-popover px-2.5 py-0.5 text-[11px] font-semibold"
           >
             <span
               className="size-2 rounded-full"
@@ -238,7 +247,7 @@ function Sheet() {
         {CITE_CLASSES.map((c, i) => (
           <span
             key={c}
-            className="inline-flex items-center gap-1.5 rounded-sm border bg-popover px-1.5 py-0.5 font-mono text-[10.5px]"
+            className="inline-flex items-center gap-1.5 rounded-full border border-line bg-popover px-2 py-0.5 font-mono text-[10.5px]"
           >
             <span
               className="size-1.5 rounded-full"
@@ -247,11 +256,11 @@ function Sheet() {
             {i + 1} · {c}
           </span>
         ))}
-        <span className="inline-flex items-center gap-1.5 rounded-sm border border-dashed bg-transparent px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-line bg-transparent px-2 py-0.5 font-mono text-[10.5px] text-muted-foreground">
           ◦ synthesis
         </span>
       </div>
-      <div className="mt-3 rounded-md border p-3 text-sm" style={{ backgroundColor: "var(--excerpt-wash)" }}>
+      <div className="mt-3 rounded-lg border border-line p-3 text-sm" style={{ backgroundColor: "var(--excerpt-wash)" }}>
         Cited passage sits on the one sanctioned tinted background —{" "}
         <mark className="rounded-[2px] px-0.5" style={{ backgroundColor: "var(--best-match)", color: "inherit" }}>
           the best-match sentence is a step stronger
@@ -261,15 +270,28 @@ function Sheet() {
 
       <SectionTitle>Context states (per-source inclusion)</SectionTitle>
       <div className="flex flex-wrap gap-2">
-        <span className="inline-flex items-center gap-1.5 rounded-sm border px-2 py-0.5 text-xs font-medium" style={{ backgroundColor: "var(--ctx-full-tint)", color: "var(--ctx-full)" }}>
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-line px-2.5 py-0.5 text-[11px] font-semibold" style={{ backgroundColor: "var(--ctx-full-tint)", color: "var(--ctx-full)" }}>
           FULL
         </span>
-        <span className="inline-flex items-center gap-1.5 rounded-sm border px-2 py-0.5 text-xs font-medium" style={{ backgroundColor: "var(--ctx-insights-tint)", color: "var(--ctx-insights)" }}>
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-line px-2.5 py-0.5 text-[11px] font-semibold" style={{ backgroundColor: "var(--ctx-insights-tint)", color: "var(--ctx-insights)" }}>
           INSIGHTS
         </span>
-        <span className="inline-flex items-center gap-1.5 rounded-sm border px-2 py-0.5 text-xs font-medium" style={{ backgroundColor: "var(--ctx-off-bg)", color: "var(--ctx-off-ink)" }}>
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-line px-2.5 py-0.5 text-[11px] font-semibold" style={{ backgroundColor: "var(--ctx-off-bg)", color: "var(--ctx-off-ink)" }}>
           OFF
         </span>
+      </div>
+
+      <SectionTitle>Atmosphere (never text)</SectionTitle>
+      <div className="grid gap-3 lg:grid-cols-3">
+        {GRADIENTS.map(([v, label]) => (
+          <div key={v} className="overflow-hidden rounded-lg border border-line">
+            <div className="h-24" style={{ backgroundImage: `var(${v})`, backgroundColor: "var(--bg)" }} />
+            <div className="bg-card px-3 py-2">
+              <div className="font-mono text-xs">{v}</div>
+              <div className="text-xs text-muted-foreground">{label}</div>
+            </div>
+          </div>
+        ))}
       </div>
 
       <SectionTitle>Radii &amp; shadows</SectionTitle>
@@ -326,7 +348,7 @@ function Sheet() {
           PDF
         </Badge>
         <Badge variant="secondary">
-          <Sparkles className="text-teal" /> AI
+          <Sparkles className="text-ai" /> AI
         </Badge>
       </div>
 
@@ -336,8 +358,8 @@ function Sheet() {
           <CardHeader>
             <CardTitle>Attention is all you need</CardTitle>
             <CardDescription>
-              Hairline border, no default shadow — surfaces separate with
-              lines, not depth.
+              A 16px corner, one soft shadow and a hairline of light —
+              surfaces lift instead of shouting.
             </CardDescription>
           </CardHeader>
           <CardContent className="text-sm">
@@ -369,10 +391,10 @@ function Sheet() {
           <TabsTrigger value="chat">Chat</TabsTrigger>
         </TabsList>
         <TabsContent value="content" className="pt-3 text-sm text-muted-foreground">
-          Underline tabs — the active one carries a fern spine.
+          Underline tabs — the active one carries the action hue.
         </TabsContent>
         <TabsContent value="insights" className="pt-3 text-sm text-muted-foreground">
-          Insights speak with the teal voice.
+          Insights speak with the violet AI voice.
         </TabsContent>
         <TabsContent value="chat" className="pt-3 text-sm text-muted-foreground">
           Chat content.
@@ -420,7 +442,7 @@ function Sheet() {
             <DialogHeader>
               <DialogTitle>Rename notebook</DialogTitle>
               <DialogDescription>
-                Overlays use the one real shadow and 6px corners.
+                Overlays use the one real shadow and 24px corners.
               </DialogDescription>
             </DialogHeader>
             <Input placeholder="Notebook name" />
@@ -457,7 +479,7 @@ function Sheet() {
           <TooltipTrigger asChild>
             <Button variant="ghost">Tooltip</Button>
           </TooltipTrigger>
-          <TooltipContent>Quiet ink tooltip</TooltipContent>
+          <TooltipContent>Ink tooltip</TooltipContent>
         </Tooltip>
       </div>
 
@@ -474,7 +496,7 @@ function Sheet() {
           <Trash2 className="size-4" />
           <AlertTitle>Processing failed</AlertTitle>
           <AlertDescription>
-            Red only ever means destructive or broken.
+            Coral only ever means destructive or broken.
           </AlertDescription>
         </Alert>
       </div>

@@ -94,7 +94,7 @@ export function NotesColumn({
           <CardHeader className="pb-3 flex-shrink-0">
             <div className="flex items-center justify-between gap-2">
               <CardTitle className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.13em] text-muted-foreground">
-                <span aria-hidden className="h-3.5 w-[3px] rounded-full bg-gold" />
+                <span aria-hidden className="size-1.5 rounded-full bg-note" />
                 {notesLabel}
               </CardTitle>
               <div className="flex items-center gap-2">
@@ -147,7 +147,7 @@ export function NotesColumn({
                     <div className="flex items-start justify-between mb-2">
                       <div className="flex items-center gap-2">
                         {note.note_type === 'ai' ? (
-                          <Bot className="h-4 w-4 text-teal" />
+                          <Bot className="h-4 w-4 text-ai" />
                         ) : (
                           <User className="h-4 w-4 text-muted-foreground" />
                         )}
