@@ -93,7 +93,7 @@ gh run list --workflow=build-and-release.yml --limit 1 && gh run watch <id> --ex
 ## Verify from the registry
 
 ```bash
-for ref in lfnovo/open_notebook:<ver> lfnovo/open_notebook:<ver>-single ghcr.io/lfnovo/open-notebook:<ver> ghcr.io/lfnovo/open-notebook:<ver>-single; do
+for ref in kaelibyte/kaeli-notebook:<ver> kaelibyte/kaeli-notebook:<ver>-single ghcr.io/kaelibyte/open-notebook:<ver> ghcr.io/kaelibyte/open-notebook:<ver>-single; do
   docker manifest inspect "$ref" | python3 -c "import json,sys; d=json.load(sys.stdin); print(sorted(set(m['platform']['architecture'] for m in d.get('manifests',[]) if m['platform']['architecture']!='unknown')))"
 done
 # expect ['amd64', 'arm64'] for all four; repeat with v1-latest and v1-latest-single after publication
@@ -126,7 +126,7 @@ git checkout main && git pull && grep '^version' pyproject.toml   # still <ver>
 uv run pytest tests/ -q && ruff check .                            # + frontend if touched
 git tag -d v<ver> && git push origin :refs/tags/v<ver> && make tag
 git rev-parse v<ver> && git rev-parse HEAD                          # must match
-docker rmi lfnovo/open_notebook:<ver> lfnovo/open_notebook:local 2>/dev/null
+docker rmi kaelibyte/kaeli-notebook:<ver> kaelibyte/kaeli-notebook:local 2>/dev/null
 make docker-build-local && make release-test TAG=<ver> OLD_TAG=<prev>
 gh workflow run build-and-release.yml --ref main -f push_latest=false   # overwrites the stale images
 # re-verify the manifests, re-boot the RC stack, wait for the owner's re-GO
@@ -139,7 +139,7 @@ references mix issue and PR numbers):
 
 ```bash
 for n in <numbers>; do
-  STATE=$(gh api "repos/lfnovo/open-notebook/issues/$n" --jq 'if .pull_request then "pr" else .state end')
+  STATE=$(gh api "repos/kaelibyte/open-notebook/issues/$n" --jq 'if .pull_request then "pr" else .state end')
   [ "$STATE" = "closed" ] && gh issue edit "$n" --add-label released
 done
 ```

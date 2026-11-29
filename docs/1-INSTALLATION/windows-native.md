@@ -1,6 +1,6 @@
 # Windows Native Installation (No Docker)
 
-This guide runs [Open Notebook](https://github.com/lfnovo/open-notebook) on Windows **natively, without Docker or WSL**. It is community-maintained; the officially supported route is [Docker Compose](docker-compose.md).
+This guide runs [Open Notebook](https://github.com/kaelibyte/open-notebook) on Windows **natively, without Docker or WSL**. It is community-maintained; the officially supported route is [Docker Compose](docker-compose.md).
 
 ## Who Is This For?
 
@@ -25,7 +25,7 @@ This guide runs [Open Notebook](https://github.com/lfnovo/open-notebook) on Wind
 
    ```batch
    cd %USERPROFILE%\Projects
-   git clone https://github.com/lfnovo/open-notebook.git
+   git clone https://github.com/kaelibyte/open-notebook.git
    cd open-notebook
    uv sync
    cd frontend && npm install && cd ..

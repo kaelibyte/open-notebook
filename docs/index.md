@@ -23,6 +23,6 @@ Open Notebook is a self-hosted, privacy-focused AI research assistant. New here?
 
 ## Getting help
 
-- **Discord**: https://discord.gg/37XJPXfz2w
-- **GitHub Issues** (reproducible bugs): https://github.com/lfnovo/open-notebook/issues
-- **GitHub Discussions** (questions and ideas): https://github.com/lfnovo/open-notebook/discussions
+- **Discussions**: https://github.com/kaelibyte/open-notebook/discussions
+- **GitHub Issues** (reproducible bugs): https://github.com/kaelibyte/open-notebook/issues
+- **GitHub Discussions** (questions and ideas): https://github.com/kaelibyte/open-notebook/discussions

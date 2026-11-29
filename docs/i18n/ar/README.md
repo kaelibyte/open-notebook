@@ -12,7 +12,7 @@
 <!-- PROJECT LOGO -->
 <br />
 <div align="center">
-  <a href="https://github.com/lfnovo/open-notebook">
+  <a href="https://github.com/kaelibyte/open-notebook">
     <img src="../../assets/hero.svg" alt="Logo">
   </a>
 
@@ -20,7 +20,7 @@
 
   <p align="center">
     بديل مفتوح المصدر يركّز على الخصوصية لـ Notebook LM من Google!
-    <br /><strong>انضم إلى <a href="https://discord.gg/37XJPXfz2w">خادم Discord</a> الخاص بنا للحصول على المساعدة ومشاركة أفكار سير العمل واقتراح الميزات!</strong>
+    <br /><strong>انضم إلى <a href="https://github.com/kaelibyte/open-notebook/discussions">GitHub Discussions</a> الخاص بنا للحصول على المساعدة ومشاركة أفكار سير العمل واقتراح الميزات!</strong>
     <br />
     <a href="https://www.open-notebook.ai"><strong>تفضّل بزيارة موقعنا »</strong></a>
     <br />
@@ -38,19 +38,19 @@
 </div>
 
 <p align="center">
-<a href="https://trendshift.io/repositories/14536" target="_blank"><img src="https://trendshift.io/api/badge/repositories/14536" alt="lfnovo%2Fopen-notebook | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
+<a href="https://trendshift.io/repositories/14536" target="_blank"><img src="https://trendshift.io/api/badge/repositories/14536" alt="kaelibyte%2Fopen-notebook | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
 </p>
 
 <div align="center">
   <a href="../../../README.md">English</a> |
-  <a href="https://zdoc.app/de/lfnovo/open-notebook">Deutsch</a> |
-  <a href="https://zdoc.app/es/lfnovo/open-notebook">Español</a> |
-  <a href="https://zdoc.app/fr/lfnovo/open-notebook">français</a> |
-  <a href="https://zdoc.app/ja/lfnovo/open-notebook">日本語</a> |
-  <a href="https://zdoc.app/ko/lfnovo/open-notebook">한국어</a> |
-  <a href="https://zdoc.app/pt/lfnovo/open-notebook">Português</a> |
-  <a href="https://zdoc.app/ru/lfnovo/open-notebook">Русский</a> |
-  <a href="https://zdoc.app/zh/lfnovo/open-notebook">中文</a>
+  <a href="https://zdoc.app/de/kaelibyte/open-notebook">Deutsch</a> |
+  <a href="https://zdoc.app/es/kaelibyte/open-notebook">Español</a> |
+  <a href="https://zdoc.app/fr/kaelibyte/open-notebook">français</a> |
+  <a href="https://zdoc.app/ja/kaelibyte/open-notebook">日本語</a> |
+  <a href="https://zdoc.app/ko/kaelibyte/open-notebook">한국어</a> |
+  <a href="https://zdoc.app/pt/kaelibyte/open-notebook">Português</a> |
+  <a href="https://zdoc.app/ru/kaelibyte/open-notebook">Русский</a> |
+  <a href="https://zdoc.app/zh/kaelibyte/open-notebook">中文</a>
 </div>
 
 <div dir="rtl">
@@ -117,7 +117,7 @@
 
 ```bash
 mkdir open-notebook && cd open-notebook
-curl -o docker-compose.yml https://raw.githubusercontent.com/lfnovo/open-notebook/main/docker-compose.yml
+curl -o docker-compose.yml https://raw.githubusercontent.com/kaelibyte/open-notebook/main/docker-compose.yml
 ```
 
 <div dir="rtl">
@@ -183,14 +183,14 @@ docker compose up -d
 
 - **🤖 مساعد التثبيت بالذكاء الاصطناعي**: [CustomGPT يساعدك في التثبيت](https://chatgpt.com/g/g-68776e2765b48191bd1bae3f30212631-open-notebook-installation-assistant)
 - **🆘 استكشاف الأخطاء وإصلاحها**: [دليل استكشاف الأخطاء وإصلاحها في 5 دقائق](../../6-TROUBLESHOOTING/quick-fixes.md)
-- **💬 دعم المجتمع**: [خادم Discord](https://discord.gg/37XJPXfz2w)
-- **🐛 الإبلاغ عن المشكلات**: [GitHub Issues](https://github.com/lfnovo/open-notebook/issues)
+- **💬 الدعم**: [GitHub Discussions](https://github.com/kaelibyte/open-notebook/discussions)
+- **🐛 الإبلاغ عن المشكلات**: [GitHub Issues](https://github.com/kaelibyte/open-notebook/issues)
 
 ---
 
 ## سجل النجوم
 
-[![Star History Chart](https://star-history.dera.page/svg?repos=lfnovo/open-notebook&type=date&legend=top-left)](https://star-history.dera.page/#lfnovo/open-notebook&type=date&legend=top-left)
+[![Star History Chart](https://star-history.dera.page/svg?repos=kaelibyte/open-notebook&type=date&legend=top-left)](https://star-history.dera.page/#kaelibyte/open-notebook&type=date&legend=top-left)
 
 </div>
 
@@ -288,7 +288,7 @@ docker compose up -d
 
 ينصبّ تركيزنا حاليًا على جعل التجربة الأساسية (المصادر والدردشة والبحث والملاحظات والبودكاست) متينة مع كل مزوّد وفي كل بيئة نشر، قبل إضافة واجهات جديدة إلى المنتج. أما التوجهات الأكبر قيد الدراسة، مثل دعم تعدد المستخدمين وصيغ المخرجات الجديدة ووكلاء يشغّلون Open Notebook عبر MCP، فهي موصوفة في قسم **Horizon** من ملف [VISION.md](../../../VISION.md#horizon). إنها توجهات، لا وعود بمواعيد محددة.
 
-تصفّح [GitHub Discussions](https://github.com/lfnovo/open-notebook/discussions/categories/ideas) للاطلاع على الميزات المقترحة وأفكار المنتج، و[المشكلات المفتوحة (Issues)](https://github.com/lfnovo/open-notebook/issues) للاطلاع على الأخطاء المعروفة والأعمال المعتمدة. وتجد أحدث التغييرات في [CHANGELOG](../../../CHANGELOG.md).
+تصفّح [GitHub Discussions](https://github.com/kaelibyte/open-notebook/discussions/categories/ideas) للاطلاع على الميزات المقترحة وأفكار المنتج، و[المشكلات المفتوحة (Issues)](https://github.com/kaelibyte/open-notebook/issues) للاطلاع على الأخطاء المعروفة والأعمال المعتمدة. وتجد أحدث التغييرات في [CHANGELOG](../../../CHANGELOG.md).
 
 <p align="left">(<a href="#readme-top">العودة إلى الأعلى</a>)</p>
 
@@ -302,10 +302,10 @@ docker compose up -d
 ## 🤝 المجتمع والمساهمة
 
 ### انضم إلى المجتمع
-- 💬 **[خادم Discord](https://discord.gg/37XJPXfz2w)** - احصل على المساعدة، وشارك أفكارك، وتواصل مع المستخدمين الآخرين
+- 💬 **[GitHub Discussions](https://github.com/kaelibyte/open-notebook/discussions)** - احصل على المساعدة، وشارك أفكارك، وتواصل مع المستخدمين الآخرين
 - 𝕏 **[تابِع <span dir="ltr">@lfnovo</span> على X](https://x.com/lfnovo)** - تحديثات المشروع وأخباره من المشرف عليه
-- 💡 **[GitHub Discussions](https://github.com/lfnovo/open-notebook/discussions)** - اطرح الأسئلة وشارك في رسم الميزات واتجاه المنتج والتصميم والبنية المعمارية
-- 🐛 **[GitHub Issues](https://github.com/lfnovo/open-notebook/issues)** - أبلغ عن الأخطاء القابلة لإعادة الإنتاج، واعثر على الأعمال المعتمدة
+- 💡 **[GitHub Discussions](https://github.com/kaelibyte/open-notebook/discussions)** - اطرح الأسئلة وشارك في رسم الميزات واتجاه المنتج والتصميم والبنية المعمارية
+- 🐛 **[GitHub Issues](https://github.com/kaelibyte/open-notebook/issues)** - أبلغ عن الأخطاء القابلة لإعادة الإنتاج، واعثر على الأعمال المعتمدة
 - ⭐ **امنح هذا المستودع نجمة** - أظهر دعمك وساعد الآخرين على اكتشاف Open Notebook
 
 ### المساهمة
@@ -328,10 +328,10 @@ docker compose up -d
 
 
 **دعم المجتمع**:
-- 💬 [خادم Discord](https://discord.gg/37XJPXfz2w) - احصل على المساعدة، وشارك أفكارك، وتواصل مع المستخدمين
+- 💬 [GitHub Discussions](https://github.com/kaelibyte/open-notebook/discussions) - احصل على المساعدة، وشارك أفكارك، وتواصل مع المستخدمين
 - 𝕏 [تابِع <span dir="ltr">@lfnovo</span> على X](https://x.com/lfnovo) - تحديثات المشروع وأخباره من المشرف عليه
-- 💡 [GitHub Discussions](https://github.com/lfnovo/open-notebook/discussions) - اطرح الأسئلة وشارك في صياغة الأفكار
-- 🐛 [GitHub Issues](https://github.com/lfnovo/open-notebook/issues) - أبلغ عن الأخطاء القابلة لإعادة الإنتاج، واعثر على الأعمال المعتمدة
+- 💡 [GitHub Discussions](https://github.com/kaelibyte/open-notebook/discussions) - اطرح الأسئلة وشارك في صياغة الأفكار
+- 🐛 [GitHub Issues](https://github.com/kaelibyte/open-notebook/issues) - أبلغ عن الأخطاء القابلة لإعادة الإنتاج، واعثر على الأعمال المعتمدة
 - 🌐 [الموقع الإلكتروني](https://www.open-notebook.ai) - تعرّف على المزيد عن المشروع
 
 <p align="left">(<a href="#readme-top">العودة إلى الأعلى</a>)</p>
@@ -341,16 +341,16 @@ docker compose up -d
 
 <!-- MARKDOWN LINKS & IMAGES -->
 <!-- https://www.markdownguide.org/basic-syntax/#reference-style-links -->
-[contributors-shield]: https://img.shields.io/github/contributors/lfnovo/open-notebook.svg?style=for-the-badge
-[contributors-url]: https://github.com/lfnovo/open-notebook/graphs/contributors
-[forks-shield]: https://img.shields.io/github/forks/lfnovo/open-notebook.svg?style=for-the-badge
-[forks-url]: https://github.com/lfnovo/open-notebook/network/members
-[stars-shield]: https://img.shields.io/github/stars/lfnovo/open-notebook.svg?style=for-the-badge
-[stars-url]: https://github.com/lfnovo/open-notebook/stargazers
-[issues-shield]: https://img.shields.io/github/issues/lfnovo/open-notebook.svg?style=for-the-badge
-[issues-url]: https://github.com/lfnovo/open-notebook/issues
-[license-shield]: https://img.shields.io/github/license/lfnovo/open-notebook.svg?style=for-the-badge
-[license-url]: https://github.com/lfnovo/open-notebook/blob/main/LICENSE
+[contributors-shield]: https://img.shields.io/github/contributors/kaelibyte/open-notebook.svg?style=for-the-badge
+[contributors-url]: https://github.com/kaelibyte/open-notebook/graphs/contributors
+[forks-shield]: https://img.shields.io/github/forks/kaelibyte/open-notebook.svg?style=for-the-badge
+[forks-url]: https://github.com/kaelibyte/open-notebook/network/members
+[stars-shield]: https://img.shields.io/github/stars/kaelibyte/open-notebook.svg?style=for-the-badge
+[stars-url]: https://github.com/kaelibyte/open-notebook/stargazers
+[issues-shield]: https://img.shields.io/github/issues/kaelibyte/open-notebook.svg?style=for-the-badge
+[issues-url]: https://github.com/kaelibyte/open-notebook/issues
+[license-shield]: https://img.shields.io/github/license/kaelibyte/open-notebook.svg?style=for-the-badge
+[license-url]: https://github.com/kaelibyte/open-notebook/blob/main/LICENSE
 [linkedin-shield]: https://img.shields.io/badge/-LinkedIn-black.svg?style=for-the-badge&logo=linkedin&colorB=555
 [linkedin-url]: https://linkedin.com/in/lfnovo
 [Next.js]: https://img.shields.io/badge/Next.js-000000?style=for-the-badge&logo=next.js&logoColor=white

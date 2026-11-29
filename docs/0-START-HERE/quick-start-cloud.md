@@ -22,7 +22,7 @@ Run Open Notebook with a cloud AI provider such as **OpenAI, Anthropic, Google, 
 ```bash
 mkdir open-notebook
 cd open-notebook
-curl -o docker-compose.yml https://raw.githubusercontent.com/lfnovo/open-notebook/main/docker-compose.yml
+curl -o docker-compose.yml https://raw.githubusercontent.com/kaelibyte/open-notebook/main/docker-compose.yml
 ```
 
 (On Windows PowerShell, use `curl.exe`.)
@@ -84,4 +84,4 @@ The last step of that page creates a notebook, adds a text source and sends a ch
 - [User Guide](../3-USER-GUIDE/index.md): sources, chat, notes, podcasts
 - Before exposing Open Notebook to a network, set a password: [Security](../5-CONFIGURATION/security.md)
 
-**Need help?** Join our [Discord community](https://discord.gg/37XJPXfz2w).
+**Need help?** Ask in [GitHub Discussions](https://github.com/kaelibyte/open-notebook/discussions).

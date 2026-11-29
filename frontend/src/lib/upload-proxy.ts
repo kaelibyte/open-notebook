@@ -10,7 +10,7 @@ const MULTIPART_HEADROOM_BYTES = 1024 * 1024
 export const FRONTEND_PROXY_PROBE_PATH = '/api/frontend-proxy'
 
 export const PROXY_UPLOAD_DOCS_URL =
-  'https://github.com/lfnovo/open-notebook/blob/main/docs/5-CONFIGURATION/reverse-proxy.md#upload-size-413-errors'
+  'https://github.com/kaelibyte/open-notebook/blob/main/docs/5-CONFIGURATION/reverse-proxy.md#upload-size-413-errors'
 
 /** True for an empty or relative API URL, or one on the same origin as the page. */
 export function apiSharesPageOrigin(apiUrl: string, pageOrigin: string): boolean {

@@ -66,7 +66,12 @@ async def get_latest_version_cached(current_version: str) -> tuple[Optional[str]
 
         # Fetch latest version from GitHub with 10-second timeout
         latest_version = await get_version_from_github_async(
-            "https://github.com/lfnovo/open-notebook", "main"
+            # Reads pyproject.toml over raw.githubusercontent.com, which is only
+            # reachable for public repositories. This fork is private, so the
+            # check keeps querying the public upstream; it reports the upstream
+            # release, which is what it did before.
+            "https://github.com/lfnovo/open-notebook",
+            "main",
         )
 
         logger.info(

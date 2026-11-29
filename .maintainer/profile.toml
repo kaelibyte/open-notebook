@@ -5,7 +5,7 @@ schema_version = 1
 
 [project]
 name = "Open Notebook"
-repo = "lfnovo/open-notebook"
+repo = "kaelibyte/open-notebook"
 artifact = "app-docker"
 commands_doc = "AGENTS.md"                  # canonical commands: AGENTS.md → Commands, Makefile
 

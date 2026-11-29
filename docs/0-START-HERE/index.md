@@ -49,4 +49,4 @@ Running from source, Windows without Docker, or a hosting platform → [Installa
 
 ---
 
-**Need help?** Join our [Discord community](https://discord.gg/37XJPXfz2w) or see the [full documentation](../index.md).
+**Need help?** Join our [GitHub Discussions](https://github.com/kaelibyte/open-notebook/discussions) or see the [full documentation](../index.md).
