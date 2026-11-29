@@ -52,7 +52,7 @@ jobs:
           else
             echo "has_dockerhub_secrets=false" >> $GITHUB_OUTPUT
             echo "Docker Hub credentials not available"
-          fi"
+          fi
 
   build-regular:
     needs: extract-version
