@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { AlertCircle } from 'lucide-react'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
+import { BrandMark } from '@/components/common/BrandMark'
 import { useTranslation } from '@/lib/hooks/use-translation'
 
 export function LoginForm() {
@@ -138,50 +139,61 @@ export function LoginForm() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-background p-4">
-      <Card className="w-full max-w-md">
-        <CardHeader className="text-center">
-          <CardTitle>{t('auth.loginTitle')}</CardTitle>
-          <CardDescription>
+    <div className="relative flex min-h-screen items-center justify-center overflow-hidden p-4">
+      <div
+        aria-hidden
+        className="pointer-events-none absolute -top-40 left-1/2 h-[34rem] w-[54rem] -translate-x-1/2 rounded-full bg-brand opacity-25 blur-[120px]"
+      />
+      <div className="relative w-full max-w-md">
+        <div className="mb-8 flex flex-col items-center text-center">
+          <BrandMark className="mb-5 size-12 rounded-2xl" />
+          <h1 className="font-display text-[2rem] font-bold leading-tight tracking-[-0.03em]">
+            {t('auth.loginTitle')}
+          </h1>
+          <p className="mt-2 max-w-xs text-sm text-ink-soft">
             {t('auth.loginDesc')}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
+          </p>
+        </div>
+
+        <Card className="w-full shadow-overlay">
+          <CardContent className="p-6">
+            <form onSubmit={handleSubmit} className="space-y-4">
               <Input
                 type="password"
+                aria-label={t('auth.passwordPlaceholder')}
                 placeholder={t('auth.passwordPlaceholder')}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 disabled={isLoading}
+                className="h-11 text-center"
               />
-            </div>
 
-            {error && (
-              <div className="flex items-center gap-2 text-destructive text-sm">
-                <AlertCircle className="h-4 w-4" />
-                {error}
-              </div>
-            )}
+              {error && (
+                <div className="flex items-center gap-2 rounded-lg bg-destructive-tint px-3 py-2 text-sm text-destructive">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  {error}
+                </div>
+              )}
 
-            <Button
-              type="submit"
-              className="w-full"
-              disabled={isLoading || !password.trim()}
-            >
-              {isLoading ? t('auth.signingIn') : t('auth.signIn')}
-            </Button>
+              <Button
+                type="submit"
+                className="w-full"
+                size="lg"
+                disabled={isLoading || !password.trim()}
+              >
+                {isLoading ? t('auth.signingIn') : t('auth.signIn')}
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
 
-            {configInfo && (
-              <div className="text-xs text-center text-muted-foreground pt-2 border-t">
-                <div>{t('common.version')} {configInfo.version}</div>
-                <div className="font-mono text-[10px]">{configInfo.apiUrl}</div>
-              </div>
-            )}
-          </form>
-        </CardContent>
-      </Card>
+        {configInfo && (
+          <div className="mt-6 space-y-0.5 text-center text-[11px] text-ink-faint">
+            <div>{t('common.version')} {configInfo.version}</div>
+            <div className="font-mono text-[10px]">{configInfo.apiUrl}</div>
+          </div>
+        )}
+      </div>
     </div>
   )
 }

@@ -69,7 +69,7 @@ export function ProviderSection({
           </div>
           <div className="flex items-center gap-2">
             {hasCredentials ? (
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-fern">
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-action">
                 <Check className="h-3 w-3" />
                 {t('apiKeys.configured')}
               </span>

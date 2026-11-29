@@ -23,6 +23,15 @@ interface NotebookCardProps {
   notebook: NotebookResponse
 }
 
+// Deterministic cover atmosphere: a small, stable signal of identity, not a
+// content surface. Text always sits on a solid chip, never on the gradient.
+const COVERS = [
+  'linear-gradient(135deg, rgba(47,111,237,0.42), rgba(124,58,237,0.32) 55%, rgba(255,107,154,0.22))',
+  'linear-gradient(135deg, rgba(124,58,237,0.38), rgba(255,107,154,0.26) 55%, rgba(245,196,81,0.22))',
+  'linear-gradient(135deg, rgba(255,107,154,0.28), rgba(124,58,237,0.32) 55%, rgba(77,144,254,0.26))',
+  'linear-gradient(135deg, rgba(245,196,81,0.24), rgba(255,107,154,0.24) 55%, rgba(124,58,237,0.3))',
+]
+
 export function NotebookCard({ notebook }: NotebookCardProps) {
   const { t, language } = useTranslation()
   const [showDeleteDialog, setShowDeleteDialog] = useState(false)
@@ -43,16 +52,29 @@ export function NotebookCard({ notebook }: NotebookCardProps) {
 
   return (
     <>
-      <Card 
-        className="group card-hover"
+      <Card
+        className="group card-hover gap-0 overflow-hidden py-0"
         onClick={handleCardClick}
         style={{ cursor: 'pointer' }}
       >
-          <CardHeader className="pb-3">
+          <div
+            aria-hidden
+            className="relative flex h-[72px] items-end justify-between border-b border-line/70 px-4 pb-2.5"
+            style={{ backgroundImage: COVERS[(notebook.source_count + notebook.name.length) % COVERS.length] }}
+          >
+            <span className="grid size-8 place-items-center rounded-xl border border-line bg-surface/90 text-[13px] font-bold text-ink shadow-soft">
+              {notebook.name.trim().charAt(0).toUpperCase() || '·'}
+            </span>
+            {notebook.archived && (
+              <span className="rounded-full border border-white/20 bg-black/20 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-white/90 backdrop-blur-sm">
+                {t('notebooks.archived')}
+              </span>
+            )}
+          </div>
+          <CardHeader className="px-4 pb-2 pt-4">
             <div className="flex items-start justify-between">
               <div className="flex-1 min-w-0">
-                <span aria-hidden className="mb-2 block h-2 w-2 rounded-[3px] bg-teal" />
-                <CardTitle className="text-base truncate">
+                <CardTitle className="truncate text-[15px]">
                   {/* The card is mouse-clickable; this link is what keyboard and
                       screen-reader users open (same pattern as NotebookRow). */}
                   <Link
@@ -110,27 +132,27 @@ export function NotebookCard({ notebook }: NotebookCardProps) {
             </div>
           </CardHeader>
           
-          <CardContent>
-            <CardDescription className="line-clamp-2 text-sm">
+          <CardContent className="px-4 pb-4">
+            <CardDescription className="line-clamp-2 min-h-10 text-[13px] leading-relaxed">
               {notebook.description || t('chat.noDescription')}
             </CardDescription>
 
-            <div className="mt-3 text-xs text-muted-foreground">
-              {t('common.updated', { time: formatDistanceToNow(new Date(notebook.updated), { 
-                addSuffix: true,
-                locale: getDateLocale(language)
-              }) })}
-            </div>
-
-            {/* Item counts footer */}
-            <div className="mt-3 flex items-center gap-3 border-t pt-3 text-xs text-muted-foreground">
-              <span className="flex items-center gap-1">
-                <FileText className="h-3 w-3" />
-                <span>{notebook.source_count}</span>
+            <div className="mt-3 flex items-center justify-between gap-3 border-t border-line/70 pt-3">
+              <span className="flex items-center gap-3 text-xs text-ink-faint">
+                <span className="flex items-center gap-1.5">
+                  <FileText className="h-3.5 w-3.5 text-web" />
+                  <span className="font-mono">{notebook.source_count}</span>
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <StickyNote className="h-3.5 w-3.5 text-note" />
+                  <span className="font-mono">{notebook.note_count}</span>
+                </span>
               </span>
-              <span className="flex items-center gap-1">
-                <StickyNote className="h-3 w-3" />
-                <span>{notebook.note_count}</span>
+              <span className="truncate text-[11px] text-ink-faint">
+                {t('common.updated', { time: formatDistanceToNow(new Date(notebook.updated), {
+                  addSuffix: true,
+                  locale: getDateLocale(language)
+                }) })}
               </span>
             </div>
           </CardContent>

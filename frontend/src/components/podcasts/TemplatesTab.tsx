@@ -43,7 +43,7 @@ export function TemplatesTab() {
         >
           <AccordionTrigger className="gap-2 py-4 text-left text-sm font-semibold">
             <div className="flex items-center gap-2">
-              <Lightbulb className="h-4 w-4 text-gold" />
+              <Lightbulb className="h-4 w-4 text-note" />
               {t('podcasts.howTemplatesPowerTitle')}
             </div>
           </AccordionTrigger>
@@ -98,7 +98,7 @@ export function TemplatesTab() {
       ) : null}
 
       {isLoading ? (
-        <div className="flex items-center gap-3 rounded-lg border border-dashed p-6 text-sm text-muted-foreground">
+        <div className="flex items-center gap-3 rounded-lg border border-line bg-surface-recessed/40 p-6 text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" />
           {t('podcasts.loadingTemplates')}
         </div>

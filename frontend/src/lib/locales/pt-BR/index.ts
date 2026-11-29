@@ -28,6 +28,8 @@ export const ptBR = {
     quickActions: "Ações rápidas",
     quickActionsDesc: "Navegação, busca, perguntar, tema",
     appName: "Open Notebook",
+    collapseSidebar: "Recolher barra lateral",
+    expandSidebar: "Expandir barra lateral",
     add: "Adicionar",
     remove: "Remover",
     confirm: "Confirmar",
@@ -486,7 +488,6 @@ export const ptBR = {
   },
   searchPage: {
     askAndSearch: "Perguntar e Buscar",
-    chooseAMode: "Escolha um modo",
     askBeta: "Perguntar (beta)",
     search: "Buscar",
     askYourKb: "Pergunte à Sua Base de Conhecimento (beta)",
@@ -601,7 +602,6 @@ export const ptBR = {
     noProfilesFound: "Nenhum perfil de episódio encontrado. Crie um perfil de episódio antes de gerar um podcast.",
     listTitle: "Podcasts",
     listDesc: "Acompanhe episódios gerados e gerencie perfis reutilizáveis.",
-    chooseAView: "Escolha uma visualização",
     episodesTab: "Episódios",
     templatesTab: "Perfis",
     overviewTitle: "Visão geral dos episódios",
@@ -881,7 +881,6 @@ export const ptBR = {
   transformations: {
     title: "Transformações",
     desc: "Transformações são prompts que serão usados pelo LLM para processar uma fonte e extrair insights, resumos, etc.",
-    workspace: "Escolha um espaço de trabalho",
     playground: "Playground",
     defaultPrompt: "Prompt de Transformação Padrão",
     defaultPromptDesc: "Isso será adicionado a todos os seus prompts de transformação",

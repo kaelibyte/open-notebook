@@ -26,6 +26,8 @@ export const enUS = {
     quickActions: "Quick actions",
     quickActionsDesc: "Navigation, search, ask, theme",
     appName: "Open Notebook",
+    collapseSidebar: "Collapse sidebar",
+    expandSidebar: "Expand sidebar",
     add: "Add",
     remove: "Remove",
     confirm: "Confirm",
@@ -484,7 +486,6 @@ export const enUS = {
   },
   searchPage: {
     askAndSearch: "Ask and Search",
-    chooseAMode: "Choose a mode",
     askBeta: "Ask (beta)",
     search: "Search",
     askYourKb: "Ask Your Knowledge Base (beta)",
@@ -600,7 +601,6 @@ export const enUS = {
     noProfilesFound: "No episode profiles found. Create an episode profile before generating a podcast.",
     listTitle: "Podcasts",
     listDesc: "Keep track of generated episodes and manage reusable profiles.",
-    chooseAView: "Choose a view",
     episodesTab: "Episodes",
     templatesTab: "Profiles",
     overviewTitle: "Episodes overview",
@@ -881,7 +881,6 @@ export const enUS = {
   transformations: {
     title: "Transformations",
     desc: "Transformations are prompts that will be used by the LLM to process a source and extract insights, summaries, etc.",
-    workspace: "Choose a workspace",
     playground: "Playground",
     defaultPrompt: "Default Transformation Prompt",
     defaultPromptDesc: "This will be added to all your transformation prompts",

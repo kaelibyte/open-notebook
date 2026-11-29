@@ -26,36 +26,33 @@ export default function TransformationsPage() {
   return (
     <AppShell>
       <div className="flex-1 overflow-y-auto">
-        <div className="p-6 space-y-6">
+        <div className="mx-auto w-full max-w-[1280px] space-y-6 px-6 py-7 lg:px-8">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-4">
-              <h1 className="font-display text-2xl font-bold tracking-tight">{t('transformations.title')}</h1>
-              <Button variant="outline" size="sm" onClick={() => refetch()}>
+            <div className="flex items-center gap-3">
+              <h1 className="font-display text-[2rem] font-bold leading-tight tracking-[-0.03em]">{t('transformations.title')}</h1>
+              <Button variant="ghost" size="icon" onClick={() => refetch()} aria-label={t('common.refresh')} title={t('common.refresh')} className="text-ink-faint hover:text-foreground">
                 <RefreshCw className="h-4 w-4" />
             </Button>
           </div>
         </div>
 
-        <div className="max-w-5xl">
-          <p className="text-muted-foreground">
+        <div className="max-w-3xl">
+          <p className="text-sm text-ink-soft">
             {t('transformations.desc')}
           </p>
         </div>
 
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
-          <div className="space-y-2">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('transformations.workspace')}</p>
-            <TabsList aria-label={t('common.accessibility.transformationViews')} className="w-full max-w-xl">
-              <TabsTrigger value="transformations" className="flex items-center gap-2">
-                <Wand2 className="h-4 w-4" />
-                {t('transformations.title')}
-              </TabsTrigger>
-              <TabsTrigger value="playground" className="flex items-center gap-2">
-                <Play className="h-4 w-4" />
-                {t('transformations.playground')}
-              </TabsTrigger>
-            </TabsList>
-          </div>
+          <TabsList aria-label={t('common.accessibility.transformationViews')} className="grid w-full max-w-lg grid-cols-2 gap-1 rounded-full border border-line bg-surface-recessed p-1">
+            <TabsTrigger value="transformations" className="rounded-full border-0 data-[state=active]:bg-surface data-[state=active]:shadow-soft">
+              <Wand2 className="h-4 w-4" />
+              {t('transformations.title')}
+            </TabsTrigger>
+            <TabsTrigger value="playground" className="rounded-full border-0 data-[state=active]:bg-surface data-[state=active]:shadow-soft">
+              <Play className="h-4 w-4" />
+              {t('transformations.playground')}
+            </TabsTrigger>
+          </TabsList>
           
           <TabsContent value="transformations" className="space-y-6">
             <DefaultPromptEditor />

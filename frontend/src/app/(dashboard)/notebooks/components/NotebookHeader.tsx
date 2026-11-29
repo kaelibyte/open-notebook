@@ -50,27 +50,28 @@ export function NotebookHeader({ notebook }: NotebookHeaderProps) {
 
   return (
     <>
-      <div className="border-b pb-6">
+      <div className="pb-2">
         <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3 flex-1 min-w-0">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex min-w-0 flex-1 items-center gap-3">
               <InlineEdit
                 id="notebook-name"
                 name="notebook-name"
                 value={notebook.name}
                 onSave={handleUpdateName}
-                className="font-display text-2xl font-bold tracking-tight line-clamp-2 break-words text-left"
-                inputClassName="font-display text-2xl font-bold tracking-tight"
+                className="font-display text-[1.75rem] font-bold leading-tight tracking-[-0.03em] line-clamp-2 break-words text-left"
+                inputClassName="font-display text-[1.75rem] font-bold leading-tight tracking-[-0.03em]"
                 placeholder={t('notebooks.namePlaceholder')}
               />
               {notebook.archived && (
                 <Badge variant="secondary">{t('notebooks.archived')}</Badge>
               )}
             </div>
-            <div className="flex gap-2">
+            <div className="flex shrink-0 gap-2">
               <Button
-                variant="outline"
+                variant="ghost"
                 size="sm"
+                className="text-ink-soft"
                 onClick={handleArchiveToggle}
               >
                 {notebook.archived ? (
@@ -86,10 +87,10 @@ export function NotebookHeader({ notebook }: NotebookHeaderProps) {
                 )}
               </Button>
               <Button
-                variant="outline"
+                variant="ghost"
                 size="sm"
                 onClick={() => setShowDeleteDialog(true)}
-                className="text-destructive hover:text-destructive"
+                className="text-destructive hover:bg-destructive-tint hover:text-destructive"
               >
                 <Trash2 className="h-4 w-4 mr-2" />
                 {t('common.delete')}
@@ -97,24 +98,25 @@ export function NotebookHeader({ notebook }: NotebookHeaderProps) {
             </div>
           </div>
 
-          {/* Signature: one short flat fern underline — one hue, no show */}
-          <div aria-hidden className="h-[3px] w-14 rounded-[1px] bg-fern" />
-
           <InlineEdit
             id="notebook-description"
             name="notebook-description"
             value={notebook.description || ''}
             onSave={handleUpdateDescription}
-            className="text-muted-foreground"
+            className="max-w-3xl text-sm text-ink-soft"
             inputClassName="text-muted-foreground"
             placeholder={t('notebooks.addDescription')}
             multiline
             emptyText={t('notebooks.addDescription')}
           />
           
-          <div className="text-xs text-muted-foreground">
-            {t('common.created', { time: formatDistanceToNow(new Date(notebook.created), { addSuffix: true, locale: dfLocale }) })} • 
-            {t('common.updated', { time: formatDistanceToNow(new Date(notebook.updated), { addSuffix: true, locale: dfLocale }) })}
+          <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-ink-faint">
+            <span className="rounded-full border border-line bg-surface-recessed px-2.5 py-1">
+              {t('common.created', { time: formatDistanceToNow(new Date(notebook.created), { addSuffix: true, locale: dfLocale }) })}
+            </span>
+            <span className="rounded-full border border-line bg-surface-recessed px-2.5 py-1">
+              {t('common.updated', { time: formatDistanceToNow(new Date(notebook.updated), { addSuffix: true, locale: dfLocale }) })}
+            </span>
           </div>
         </div>
       </div>

@@ -128,14 +128,14 @@ export function EpisodesTab() {
       ) : null}
 
       {isLoading ? (
-        <div className="flex items-center gap-3 rounded-lg border border-dashed p-6 text-sm text-muted-foreground">
+        <div className="flex items-center gap-3 rounded-lg border border-line bg-surface-recessed/40 p-6 text-sm text-muted-foreground">
           <Loader2 className="h-4 w-4 animate-spin" />
           {t('podcasts.loadingEpisodes')}
         </div>
       ) : null}
 
       {emptyState ? (
-        <div className="rounded-md border border-dashed p-10 text-center">
+        <div className="rounded-md border border-line bg-surface-recessed/40 p-10 text-center">
           <p className="text-sm text-muted-foreground">
             {t('podcasts.noEpisodesYet')}
           </p>

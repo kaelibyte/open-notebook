@@ -166,26 +166,24 @@ export default function SearchPage() {
 
   return (
     <AppShell>
-      <div className="flex-1 overflow-y-auto p-4 md:p-6">
-        <h1 className="font-display text-xl md:text-2xl font-bold tracking-tight mb-4 md:mb-6">{t('searchPage.askAndSearch')}</h1>
+      <div className="flex-1 overflow-y-auto">
+        <div className="mx-auto w-full max-w-4xl px-6 py-7 lg:px-8">
+        <h1 className="mb-6 font-display text-[2rem] font-bold leading-tight tracking-[-0.03em]">{t('searchPage.askAndSearch')}</h1>
 
         <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as 'ask' | 'search')} className="w-full space-y-6">
-          <div className="space-y-2">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('searchPage.chooseAMode')}</p>
-            <TabsList aria-label={t('common.accessibility.searchKB')} className="w-full max-w-xl">
-              <TabsTrigger value="ask">
-                <MessageCircleQuestion className="h-4 w-4" />
-                {t('searchPage.askBeta')}
-              </TabsTrigger>
-              <TabsTrigger value="search">
-                <Search className="h-4 w-4" />
-                {t('searchPage.search')}
-              </TabsTrigger>
-            </TabsList>
-          </div>
+          <TabsList aria-label={t('common.accessibility.searchKB')} className="grid w-full max-w-md grid-cols-2 gap-1 rounded-full border border-line bg-surface-recessed p-1">
+            <TabsTrigger value="ask" className="rounded-full border-0 data-[state=active]:bg-surface data-[state=active]:shadow-soft">
+              <MessageCircleQuestion className="h-4 w-4" />
+              {t('searchPage.askBeta')}
+            </TabsTrigger>
+            <TabsTrigger value="search" className="rounded-full border-0 data-[state=active]:bg-surface data-[state=active]:shadow-soft">
+              <Search className="h-4 w-4" />
+              {t('searchPage.search')}
+            </TabsTrigger>
+          </TabsList>
 
           <TabsContent value="ask" className="mt-6">
-            <Card>
+            <Card className="relative overflow-hidden">
               <CardHeader>
                 <CardTitle className="text-lg">{t('searchPage.askYourKb')}</CardTitle>
                 <p className="text-sm text-muted-foreground">
@@ -268,11 +266,11 @@ export default function SearchPage() {
                       </div>
                     </div>
 
-                    <div className="flex flex-col sm:flex-row gap-2">
+                    <div className="flex flex-col justify-end gap-2 sm:flex-row">
                       <Button
                         onClick={handleAsk}
                         disabled={ask.isStreaming || !askQuestion.trim()}
-                        className="w-full"
+                        className="w-full sm:w-auto sm:min-w-40"
                       >
                         {ask.isStreaming ? (
                           <>
@@ -527,6 +525,7 @@ export default function SearchPage() {
             </Card>
           </TabsContent>
         </Tabs>
+        </div>
       </div>
     </AppShell>
   )

@@ -28,6 +28,8 @@ export const zhCN = {
     quickActions: "快捷操作",
     quickActionsDesc: "导航、搜索、提问、主题",
     appName: "Open Notebook",
+    collapseSidebar: "收起侧边栏",
+    expandSidebar: "展开侧边栏",
     add: "添加",
     remove: "移除",
     confirm: "确认",
@@ -486,7 +488,6 @@ export const zhCN = {
   },
   searchPage: {
     askAndSearch: "提问与搜索",
-    chooseAMode: "选择模式",
     askBeta: "提问 (beta)",
     search: "搜索",
     askYourKb: "向您的知识库提问 (beta)",
@@ -601,7 +602,6 @@ export const zhCN = {
     noProfilesFound: "未找到单集配置。在生成播客之前，请先创建一个单集配置。",
     listTitle: "播客",
     listDesc: "跟踪生成的单集并管理可重复使用的配置。",
-    chooseAView: "选择视图",
     episodesTab: "单集",
     templatesTab: "配置",
     overviewTitle: "单集概览",
@@ -881,7 +881,6 @@ export const zhCN = {
   transformations: {
     title: "内容转换规则",
     desc: "转换规则是用于让大模型处理来源并提取见解、摘要等的提示词。",
-    workspace: "选择工作区",
     playground: "实验室",
     defaultPrompt: "默认全局提示词",
     defaultPromptDesc: "该提示词将被添加到您所有的转换提示词中",

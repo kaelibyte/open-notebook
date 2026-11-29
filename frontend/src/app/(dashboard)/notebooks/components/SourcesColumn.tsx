@@ -160,7 +160,7 @@ export function SourcesColumn({
           <CardHeader className="pb-3 flex-shrink-0">
             <div className="flex items-center justify-between gap-2">
               <CardTitle className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.13em] text-muted-foreground">
-                <span aria-hidden className="h-3.5 w-[3px] rounded-full bg-sage" />
+                <span aria-hidden className="size-1.5 rounded-full bg-web" />
                 {t('navigation.sources')}
               </CardTitle>
               <div className="flex items-center gap-2">
@@ -187,10 +187,13 @@ export function SourcesColumn({
                 )}
                 <DropdownMenu open={dropdownOpen} onOpenChange={setDropdownOpen}>
                   <DropdownMenuTrigger asChild>
-                    <Button size="sm" className="shrink-0 whitespace-nowrap">
-                      <Plus className="h-4 w-4 mr-2" />
-                      {t('sources.addSource')}
-                      <ChevronDown className="h-4 w-4 ml-2" />
+                    <Button
+                      size="icon"
+                      className="size-8 shrink-0"
+                      aria-label={t('sources.addSource')}
+                      title={t('sources.addSource')}
+                    >
+                      <Plus className="h-4 w-4" />
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">

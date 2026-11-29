@@ -109,7 +109,7 @@ export function ChatPanel({
       <CardHeader className="pb-3 flex-shrink-0">
         <div className="flex items-center justify-between">
           <CardTitle className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.13em] text-muted-foreground">
-            <span aria-hidden className="h-3.5 w-[3px] rounded-full bg-teal" />
+            <span aria-hidden className="size-1.5 rounded-full bg-ai" />
             {title || (contextType === 'source' ? t('chat.chatWith', { name: t('navigation.sources') }) : t('chat.chatWith', { name: t('common.notebook') }))}
           </CardTitle>
           {onSelectSession && onCreateSession && onDeleteSession && (
@@ -168,8 +168,8 @@ export function ChatPanel({
             {isStreaming && (
               <div className="flex gap-3 justify-start">
                 <div className="flex-shrink-0">
-                  <div className="h-8 w-8 rounded-full bg-teal-tint flex items-center justify-center">
-                    <Bot className="h-4 w-4 text-teal" />
+                  <div className="h-8 w-8 rounded-full bg-ai-tint flex items-center justify-center">
+                    <Bot className="h-4 w-4 text-ai" />
                   </div>
                 </div>
                 <div className="rounded-lg px-4 py-2 bg-card border">
@@ -285,7 +285,7 @@ function ChatComposer({
   const keyHint = isMac ? '⌘+Enter' : 'Ctrl+Enter'
 
   return (
-    <div className="flex-shrink-0 p-4 space-y-3 border-t">
+    <div className="flex-shrink-0 space-y-3 border-t border-line/70 p-4">
       {/* Model selector */}
       {onModelChange && (
         <div className="flex items-center justify-between">
@@ -354,17 +354,17 @@ const ChatMessage = memo(function ChatMessage({
     >
       {message.type === 'ai' && (
         <div className="flex-shrink-0">
-          <div className="h-8 w-8 rounded-full bg-teal-tint flex items-center justify-center">
-            <Bot className="h-4 w-4 text-teal" />
+          <div className="flex h-8 w-8 items-center justify-center rounded-full border border-ai/25 bg-ai-tint">
+            <Bot className="h-4 w-4 text-ai" />
           </div>
         </div>
       )}
       <div className="flex flex-col gap-2 max-w-[80%] min-w-0">
         <div
-          className={`rounded-lg px-4 py-2 border ${
+          className={`rounded-2xl border px-4 py-2.5 ${
             message.type === 'human'
-              ? 'bg-muted'
-              : 'bg-card'
+              ? 'rounded-br-md border-transparent bg-action text-white'
+              : 'rounded-bl-md border-line bg-card'
           }`}
         >
           {message.type === 'ai' ? (
@@ -385,8 +385,8 @@ const ChatMessage = memo(function ChatMessage({
       </div>
       {message.type === 'human' && (
         <div className="flex-shrink-0">
-          <div className="h-8 w-8 rounded-full bg-muted border flex items-center justify-center">
-            <User className="h-4 w-4 text-muted-foreground" />
+          <div className="flex h-8 w-8 items-center justify-center rounded-full border border-line bg-action-tint">
+            <User className="h-4 w-4 text-action" />
           </div>
         </div>
       )}

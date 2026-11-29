@@ -25,17 +25,17 @@ interface LanguageToggleProps {
 
 export function LanguageToggle({ iconOnly = false }: LanguageToggleProps) {
   const { language, setLanguage, t } = useTranslation()
-  
+
   // Keep the actual language code for proper comparison
   const currentLang = language || 'en-US'
 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button 
-          variant={iconOnly ? "ghost" : "outline"} 
-          size={iconOnly ? "icon" : "default"} 
-          className={iconOnly ? "h-9 w-full sidebar-menu-item" : "w-full justify-start gap-2 sidebar-menu-item"}
+        <Button
+          variant="ghost"
+          size={iconOnly ? "icon" : "default"}
+          className={iconOnly ? "size-9 w-full text-ink-soft sidebar-menu-item" : "w-full justify-start gap-2 px-3 text-xs text-ink-soft hover:text-foreground sidebar-menu-item"}
         >
           <Languages className="h-[1.2rem] w-[1.2rem]" />
           {!iconOnly && <span>{t('common.language')}</span>}
