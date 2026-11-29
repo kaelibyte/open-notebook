@@ -1,6 +1,6 @@
 import os
 import re
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, TypeVar, Union
 
@@ -101,13 +101,17 @@ async def db_connection():
 
 
 async def repo_query(
-    query_str: str, vars: Optional[Dict[str, Any]] = None
+    query_str: str,
+    vars: Optional[Dict[str, Any]] = None,
+    *,
+    connection: Any = None,
 ) -> List[Dict[str, Any]]:
     """Execute a SurrealQL query and return the results"""
 
-    async with db_connection() as connection:
+    context = db_connection() if connection is None else nullcontext(connection)
+    async with context as active_connection:
         try:
-            result = parse_record_ids(await connection.query(query_str, vars))
+            result = parse_record_ids(await active_connection.query(query_str, vars))
             if isinstance(result, str):
                 raise RuntimeError(result)
             return result

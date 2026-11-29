@@ -12,6 +12,11 @@ from loguru import logger
 from surrealdb import RecordID
 
 from open_notebook.ai.connection_tester import normalize_anthropic_compatible_base_url
+
+# Registers the task_type passthrough for OpenAI-compatible embeddings as an
+# import side effect. Imported here because this module is where embedding
+# models are constructed for the whole app.
+from open_notebook.ai import _esperanto_patches  # noqa: F401
 from open_notebook.database.repository import ensure_record_id, repo_query
 from open_notebook.domain.base import ObjectModel, RecordModel
 from open_notebook.exceptions import ConfigurationError
@@ -29,6 +34,14 @@ _URL_CONFIG_KEYS = (
     "endpoint_stt",
     "endpoint_tts",
 )
+
+# Short intent -> Esperanto's universal EmbeddingTaskType value. Kept as a plain
+# str->str map so this module does not need to import Esperanto's enum at
+# module scope just for two constants.
+_EMBEDDING_TASK_TYPES = {
+    "query": "retrieval.query",
+    "document": "retrieval.document",
+}
 
 
 async def _revalidate_config_urls(config: dict, provider: str) -> None:
@@ -314,12 +327,26 @@ class ModelManager:
         )
         return model
 
-    async def get_embedding_model(self, **kwargs) -> Optional[EmbeddingModel]:
-        """Get the default embedding model"""
+    async def get_embedding_model(
+        self, task_type: Optional[str] = None, **kwargs
+    ) -> Optional[EmbeddingModel]:
+        """Get the default embedding model.
+
+        Args:
+            task_type: Optional "query" | "document" embedding intent, carried on
+                the provider config so it reaches the HTTP body as `task_type`.
+                Esperanto drops it for providers that do not list it in
+                SUPPORTED_FEATURES, which is the right behaviour for symmetric
+                models. OpenAI-compatible endpoints get it because
+                `open_notebook.ai._esperanto_patches` re-attaches it; that is the
+                provider Zero Entropy / zembed-1 is served through.
+        """
         defaults = await self.get_defaults()
         model_id = defaults.default_embedding_model
         if not model_id:
             return None
+        if task_type:
+            kwargs["task_type"] = _EMBEDDING_TASK_TYPES.get(task_type, task_type)
         model = await self.get_model(model_id, **kwargs)
         assert model is None or isinstance(model, EmbeddingModel), (
             f"Expected EmbeddingModel but got {type(model)}"

@@ -462,9 +462,17 @@ class TestNotebookScopedSearchDomain:
 
         from open_notebook.domain import notebook as notebook_module
 
-        with patch.object(
-            notebook_module, "repo_query", new_callable=AsyncMock, return_value=[]
-        ) as mock_query:
+        with (
+            patch.object(
+                notebook_module, "repo_query", new_callable=AsyncMock, return_value=[]
+            ) as mock_query,
+            patch.object(
+                notebook_module,
+                "find_passages",
+                new_callable=AsyncMock,
+                return_value=[],
+            ) as mock_passages,
+        ):
             await notebook_module.text_search(
                 "hello", 10, notebook_ids=["notebook:a", "notebook:b"]
             )
@@ -477,19 +485,30 @@ class TestNotebookScopedSearchDomain:
             RecordID("notebook", "a"),
             RecordID("notebook", "b"),
         ]
+        mock_passages.assert_awaited_once_with("hello", 10, params["notebook_ids"])
 
     @pytest.mark.asyncio
     async def test_empty_scope_binds_none_for_global_search(self):
         from open_notebook.domain import notebook as notebook_module
 
-        with patch.object(
-            notebook_module, "repo_query", new_callable=AsyncMock, return_value=[]
-        ) as mock_query:
+        with (
+            patch.object(
+                notebook_module, "repo_query", new_callable=AsyncMock, return_value=[]
+            ) as mock_query,
+            patch.object(
+                notebook_module,
+                "find_passages",
+                new_callable=AsyncMock,
+                return_value=[],
+            ) as mock_passages,
+        ):
             await notebook_module.text_search("hello", 10, notebook_ids=[])
             await notebook_module.text_search("hello", 10)
 
         for call in mock_query.await_args_list:
             assert call.args[1]["notebook_ids"] is None
+        for call in mock_passages.await_args_list:
+            assert call.args[2] is None
 
     @pytest.mark.asyncio
     async def test_vector_search_binds_notebook_record_ids(self):

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Text Search shows matching source passages and prioritizes exact clause headings in engineering documents.
+
 ## [1.15.1] - 2026-11-03
 
 ### Changed

@@ -1,0 +1,29 @@
+# Overlay image: upstream Open Notebook with the asymmetric-retrieval change.
+#
+# Base is pinned to the same release the deployment was running, so nothing but
+# the listed files differs from `lfnovo/open_notebook:v1-latest`.
+#
+# Why copy files instead of `COPY . /app`: the change touches four Python files
+# and one new module. Copying the whole tree would also replace the
+# pre-built Next.js frontend and the uv virtualenv, which this change does not
+# touch and which upstream's builder stages produce correctly.
+FROM lfnovo/open_notebook:v1-latest
+
+# 1. Search marks its embedding as query-side, and ingest stays document-side.
+COPY open_notebook/domain/notebook.py /app/open_notebook/domain/notebook.py
+COPY open_notebook/domain/passage_search.py /app/open_notebook/domain/passage_search.py
+COPY open_notebook/database/repository.py /app/open_notebook/database/repository.py
+
+# 2. task_type threaded through the embedding utilities.
+COPY open_notebook/utils/embedding.py /app/open_notebook/utils/embedding.py
+
+# 3. Model manager accepts task_type and passes it on the provider config.
+COPY open_notebook/ai/models.py /app/open_notebook/ai/models.py
+
+# 4. Lets Esperanto's OpenAI-compatible provider forward task_type.
+COPY open_notebook/ai/_esperanto_patches.py /app/open_notebook/ai/_esperanto_patches.py
+
+# 5. Clears stale bytecode so the interpreter cannot execute the baked-in .pyc
+#    for the modules replaced above.
+RUN find /app/open_notebook -name '__pycache__' -type d -prune -exec rm -rf {} + \
+    && /app/.venv/bin/python -c "import open_notebook.ai.models, open_notebook.utils.embedding, open_notebook.domain.notebook, open_notebook.domain.passage_search; print('overlay imports OK')"

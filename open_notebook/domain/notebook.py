@@ -10,6 +10,7 @@ from surrealdb import RecordID
 
 from open_notebook.database.repository import ensure_record_id, repo_query
 from open_notebook.domain.base import ObjectModel
+from open_notebook.domain.passage_search import find_passages, merge_text_results
 from open_notebook.exceptions import (
     DatabaseOperationError,
     InvalidInputError,
@@ -840,6 +841,7 @@ async def text_search(
 ):
     if not keyword:
         raise InvalidInputError("Search keyword cannot be empty")
+    scope = _scope_record_ids(notebook_ids)
     try:
         search_results = await repo_query(
             """
@@ -851,9 +853,12 @@ async def text_search(
                 "results": results,
                 "source": source,
                 "note": note,
-                "notebook_ids": _scope_record_ids(notebook_ids),
+                "notebook_ids": scope,
             },
         )
+        if source:
+            passages = await find_passages(keyword, results, scope)
+            return merge_text_results(search_results, passages, results)
         return search_results
     except RuntimeError as e:
         # SurrealDB's search::highlight can compute a byte position that exceeds the
@@ -898,8 +903,11 @@ async def vector_search(
     try:
         from open_notebook.utils.embedding import generate_embedding
 
-        # Use unified embedding function (handles chunking if query is very long)
-        embed = await generate_embedding(keyword)
+        # Use unified embedding function (handles chunking if query is very long).
+        # task_type="query": asymmetric embedding models encode the search side
+        # differently from documents, and encoding a query as a document
+        # measurably hurts recall. Symmetric providers ignore it.
+        embed = await generate_embedding(keyword, task_type="query")
         search_results = await repo_query(
             """
             SELECT * FROM fn::vector_search($embed, $results, $source, $note, $minimum_score, $notebook_ids);

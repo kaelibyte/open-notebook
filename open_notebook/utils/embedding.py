@@ -104,7 +104,9 @@ async def mean_pool_embeddings(embeddings: List[List[float]]) -> List[float]:
 
 
 async def generate_embeddings(
-    texts: List[str], command_id: Optional[str] = None
+    texts: List[str],
+    command_id: Optional[str] = None,
+    task_type: Optional[str] = None,
 ) -> List[List[float]]:
     """
     Generate embeddings for multiple texts with automatic batching and retry.
@@ -116,6 +118,13 @@ async def generate_embeddings(
     Args:
         texts: List of text strings to embed
         command_id: Optional command ID for error logging context
+        task_type: Optional embedding intent, "query" or "document".
+
+            Asymmetric embedding models (ZeroEntropy zembed-1, Voyage v3+,
+            Cohere v3) encode the two sides differently, and retrieval quality
+            drops when a search query is encoded as a document. Providers that
+            are symmetric ignore this. Left unset, the provider's own default
+            applies, so existing callers behave exactly as before.
 
     Returns:
         List of embedding vectors, one per input text
@@ -130,7 +139,7 @@ async def generate_embeddings(
     # Lazy import to avoid circular dependency
     from open_notebook.ai.models import model_manager
 
-    embedding_model = await model_manager.get_embedding_model()
+    embedding_model = await model_manager.get_embedding_model(task_type=task_type)
     if not embedding_model:
         raise ValueError(
             "No embedding model configured. Please configure one in the Models section."
@@ -173,7 +182,15 @@ async def generate_embeddings(
 
         for attempt in range(1, EMBEDDING_MAX_RETRIES + 1):
             try:
-                batch_embeddings = await embedding_model.aembed(batch)
+                # Only pass task_type when it was asked for: some Esperanto
+                # providers reject unknown kwargs, and every existing caller
+                # must keep getting the plain aembed(batch) call.
+                if task_type:
+                    batch_embeddings = await embedding_model.aembed(
+                        batch, task_type=task_type
+                    )
+                else:
+                    batch_embeddings = await embedding_model.aembed(batch)
                 all_embeddings.extend(batch_embeddings)
                 break
             except Exception as e:
@@ -208,6 +225,7 @@ async def generate_embedding(
     content_type: Optional[ContentType] = None,
     file_path: Optional[str] = None,
     command_id: Optional[str] = None,
+    task_type: Optional[str] = None,
 ) -> List[float]:
     """
     Generate a single embedding for text, handling large content via chunking and mean pooling.
@@ -225,6 +243,9 @@ async def generate_embedding(
         content_type: Optional explicit content type for chunking
         file_path: Optional file path for content type detection
         command_id: Optional command ID for error logging context
+        task_type: Optional embedding intent, "query" or "document" (see
+            generate_embeddings). Search paths pass "query"; ingestion leaves it
+            unset so documents keep the provider default.
 
     Returns:
         Single embedding vector (list of floats)
@@ -243,7 +264,9 @@ async def generate_embedding(
     if text_tokens <= CHUNK_SIZE:
         # Short text - embed directly
         logger.debug(f"Embedding short text ({text_tokens} tokens) directly")
-        embeddings = await generate_embeddings([text], command_id=command_id)
+        embeddings = await generate_embeddings(
+            [text], command_id=command_id, task_type=task_type
+        )
         return embeddings[0]
 
     # Long text - chunk and mean pool
@@ -256,13 +279,17 @@ async def generate_embedding(
 
     if len(chunks) == 1:
         # Single chunk after splitting
-        embeddings = await generate_embeddings(chunks, command_id=command_id)
+        embeddings = await generate_embeddings(
+            chunks, command_id=command_id, task_type=task_type
+        )
         return embeddings[0]
 
     logger.debug(f"Embedding {len(chunks)} chunks and mean pooling")
 
     # Embed all chunks in batches
-    embeddings = await generate_embeddings(chunks, command_id=command_id)
+    embeddings = await generate_embeddings(
+        chunks, command_id=command_id, task_type=task_type
+    )
 
     # Mean pool to get single embedding
     pooled = await mean_pool_embeddings(embeddings)

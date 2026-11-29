@@ -19,6 +19,11 @@ from open_notebook.domain.content_settings import ContentSettings
 from open_notebook.domain.notebook import Asset, Source
 from open_notebook.domain.transformation import Transformation
 from open_notebook.graphs.transformation import graph as transform_graph
+from open_notebook.utils.pdf_engines import (
+    MinerUConfig,
+    extract_pdf,
+    is_native_pdf_engine,
+)
 from open_notebook.utils.runtime_capabilities import engine_runtime_missing
 from open_notebook.utils.url_validation import validate_url
 
@@ -89,6 +94,21 @@ def _is_youtube_url(url: str) -> bool:
     """Whether ``url`` points at YouTube (by hostname, not substring)."""
     host = (urlparse(url).hostname or "").lower()
     return host in ("youtube.com", "youtu.be") or host.endswith(".youtube.com")
+
+
+def _is_native_pdf_target(content_state: Dict[str, Any], engine: Optional[str]) -> bool:
+    """Whether this input should be extracted by the marker/MinerU PDF chain.
+
+    The PDF engines only speak PDF. A DOCX or EPUB uploaded while the document
+    engine is "marker" must still go to content-core, which owns those types, so
+    the file is checked rather than trusted from the setting alone.
+    """
+    if not is_native_pdf_engine(engine):
+        return False
+    file_path = content_state.get("file_path")
+    if not file_path:
+        return False
+    return Path(file_path).suffix.lower() == ".pdf"
 
 
 _YOUTUBE_NO_TRANSCRIPT_MESSAGE = (
@@ -195,6 +215,8 @@ async def content_process(state: SourceState) -> dict:
     # accepts "auto"/"simple"/"firecrawl"/"jina"/"crawl4ai" for URLs and
     # "auto"/"docling"/"simple" for documents; falling back to "auto" keeps the
     # previous behavior when settings are unset.
+    doc_engine: Optional[str] = None
+    mineru_config: Optional[MinerUConfig] = None
     try:
         settings: ContentSettings = await ContentSettings.get_instance()  # type: ignore[assignment]
         if settings.youtube_preferred_languages:
@@ -204,9 +226,19 @@ async def content_process(state: SourceState) -> dict:
                 settings.default_content_processing_engine_url, "url"
             )
         if settings.default_content_processing_engine_doc:
-            config_kwargs["document_engine"] = _usable_engine(
-                settings.default_content_processing_engine_doc, "document"
-            )
+            doc_engine = settings.default_content_processing_engine_doc
+            # marker and mineru have no content-core equivalent: this graph
+            # implements them for PDFs (see open_notebook.utils.pdf_engines).
+            # Handing either name to content-core would be rejected there, so
+            # it is only forwarded for the engines content-core owns.
+            if not is_native_pdf_engine(doc_engine):
+                config_kwargs["document_engine"] = _usable_engine(
+                    doc_engine, "document"
+                )
+        if settings.mineru_api_key is not None:
+            token = settings.mineru_api_key.get_secret_value()
+            if token:
+                mineru_config = MinerUConfig(token=token)
         if settings.docling_ocr is not None:
             config_kwargs["docling_ocr"] = settings.docling_ocr
         if settings.docling_formulas is not None:
@@ -246,26 +278,48 @@ async def content_process(state: SourceState) -> dict:
         target = "document"
     else:
         target = "content"
-    logger.info(
-        f"Extracting {target} via content-core "
-        f"(url_engine={config_kwargs.get('url_engine', 'auto')}, "
-        f"document_engine={config_kwargs.get('document_engine', 'auto')}, "
-        f"docling_ocr={config_kwargs.get('docling_ocr', 'auto')}, "
-        f"docling_formulas={config_kwargs.get('docling_formulas', 'auto')}, "
-        f"docling_vision={config_kwargs.get('docling_vision', 'auto')})"
-    )
+    if _is_native_pdf_target(content_state, doc_engine):
+        logger.info(
+            f"Extracting {target} via the PDF engine chain "
+            f"(engine={doc_engine}, mineru={'configured' if mineru_config else 'not configured'})"
+        )
+    else:
+        logger.info(
+            f"Extracting {target} via content-core "
+            f"(url_engine={config_kwargs.get('url_engine', 'auto')}, "
+            f"document_engine={config_kwargs.get('document_engine', 'auto')}, "
+            f"docling_ocr={config_kwargs.get('docling_ocr', 'auto')}, "
+            f"docling_formulas={config_kwargs.get('docling_formulas', 'auto')}, "
+            f"docling_vision={config_kwargs.get('docling_vision', 'auto')})"
+        )
 
     url = content_state.get("url") or ""
-    try:
-        processed = await extract_content(
-            url=content_state.get("url"),
-            file_path=content_state.get("file_path"),
-            content=content_state.get("content"),
-            config=config,
+
+    async def extract_via_content_core() -> ExtractionOutput:
+        """content-core's own path; also the last link in the PDF fallback."""
+        try:
+            return await extract_content(
+                url=content_state.get("url"),
+                file_path=content_state.get("file_path"),
+                content=content_state.get("content"),
+                config=config,
+            )
+        except cc.ContentCoreError as e:
+            logger.warning(f"content-core extraction failed ({type(e).__name__}): {e}")
+            raise _extraction_error(e, url) from e
+
+    if _is_native_pdf_target(content_state, doc_engine):
+        # content-core cannot express marker/mineru, so PDFs go through the
+        # engine chain here and only fall back to content-core if every
+        # configured engine fails.
+        processed = await extract_pdf(
+            content_state["file_path"],
+            engine=doc_engine,
+            mineru=mineru_config,
+            content_core_fallback=extract_via_content_core,
         )
-    except cc.ContentCoreError as e:
-        logger.warning(f"content-core extraction failed ({type(e).__name__}): {e}")
-        raise _extraction_error(e, url) from e
+    else:
+        processed = await extract_via_content_core()
 
     # Since content-core 2.2, empty content means the source was genuinely
     # empty; extraction failures raise (handled above).
