@@ -2,9 +2,9 @@ name: Development Build
 
 on:
   pull_request:
-    branches: [ main ]
+    branches: [ feat/asymmetric-passage-search ]
   push:
-    branches: [ main ]
+    branches: [ feat/asymmetric-passage-search ]
     paths-ignore:
       - '**.md'
       - 'docs/**'
@@ -27,15 +27,13 @@ permissions:
   packages: write
 
 env:
-  GHCR_IMAGE: ghcr.io/lfnovo/open-notebook
-  DOCKERHUB_IMAGE: lfnovo/open_notebook
+  GHCR_IMAGE: ghcr.io/kaelibyte/open-notebook
 
 jobs:
   extract-version:
     runs-on: blacksmith-4vcpu-ubuntu-2604
     outputs:
       version: ${{ steps.version.outputs.version }}
-      has_dockerhub_secrets: ${{ steps.check.outputs.has_dockerhub_secrets }}
       is_push_to_main: ${{ steps.check.outputs.is_push_to_main }}
     steps:
       - name: Checkout
@@ -50,21 +48,9 @@ jobs:
 
       - name: Check environment
         id: check
-        env:
-          SECRET_DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
-          SECRET_DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
         run: |
-          # Check for Docker Hub credentials
-          if [[ -n "$SECRET_DOCKER_USERNAME" && -n "$SECRET_DOCKER_PASSWORD" ]]; then
-            echo "has_dockerhub_secrets=true" >> $GITHUB_OUTPUT
-            echo "Docker Hub credentials available"
-          else
-            echo "has_dockerhub_secrets=false" >> $GITHUB_OUTPUT
-            echo "Docker Hub credentials not available"
-          fi
-
           # Check if this is a push to main (not a PR)
-          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == "refs/heads/main" ]]; then
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == "refs/heads/feat/asymmetric-passage-search" ]]; then
             echo "is_push_to_main=true" >> $GITHUB_OUTPUT
             echo "This is a push to main - will publish v1-dev tags"
           else
@@ -79,12 +65,7 @@ jobs:
   # deadlocks merge, even for admins). On push to main the build always runs.
   changes:
     runs-on: blacksmith-4vcpu-ubuntu-2604
-    # A job-level `permissions` block REPLACES the workflow-level one rather
-    # than extending it, so `contents: read` must be restated here: without it
-    # the checkout step's token cannot read the repo and fails with
-    # "repository not found".
     permissions:
-      contents: read
       pull-requests: read
     outputs:
       image: ${{ steps.filter.outputs.image }}
@@ -133,23 +114,17 @@ jobs:
           df -h
 
       - name: Setup Blacksmith Builder
-        uses: useblacksmith/setup-docker-builder@v1
         if: needs.extract-version.outputs.is_push_to_main == 'true' || needs.changes.outputs.image == 'true'
+        uses: useblacksmith/setup-docker-builder@v1
 
       - name: Login to GitHub Container Registry
         if: needs.extract-version.outputs.is_push_to_main == 'true'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Login to Docker Hub
-        if: needs.extract-version.outputs.is_push_to_main == 'true' && needs.extract-version.outputs.has_dockerhub_secrets == 'true'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
 
       - name: Prepare Docker tags
         id: tags
@@ -158,15 +133,12 @@ jobs:
           if [[ "${{ needs.extract-version.outputs.is_push_to_main }}" == "true" ]]; then
             # Push to main: build and push v1-dev tags
             TAGS="${{ env.GHCR_IMAGE }}:v1-dev"
-            if [[ "${{ needs.extract-version.outputs.has_dockerhub_secrets }}" == "true" ]]; then
-              TAGS="${TAGS},${{ env.DOCKERHUB_IMAGE }}:v1-dev"
-            fi
             echo "tags=${TAGS}" >> $GITHUB_OUTPUT
             echo "push=true" >> $GITHUB_OUTPUT
             echo "platforms=linux/amd64,linux/arm64" >> $GITHUB_OUTPUT
           else
             # PR or manual: test build only
-            echo "tags=${{ env.DOCKERHUB_IMAGE }}:${{ needs.extract-version.outputs.version }}-dev" >> $GITHUB_OUTPUT
+            echo "tags=${{ env.GHCR_IMAGE }}:${{ needs.extract-version.outputs.version }}-dev" >> $GITHUB_OUTPUT
             echo "push=false" >> $GITHUB_OUTPUT
             echo "platforms=${{ github.event.inputs.platform || 'linux/amd64' }}" >> $GITHUB_OUTPUT
           fi
@@ -181,6 +153,7 @@ jobs:
           platforms: ${{ steps.tags.outputs.platforms }}
           push: ${{ steps.tags.outputs.push }}
           tags: ${{ steps.tags.outputs.tags }}
+
 
   build-single:
     needs: extract-version
@@ -204,26 +177,17 @@ jobs:
         uses: useblacksmith/setup-docker-builder@v1
 
       - name: Login to GitHub Container Registry
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Login to Docker Hub
-        if: needs.extract-version.outputs.has_dockerhub_secrets == 'true'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
 
       - name: Prepare Docker tags
         id: tags
         run: |
           TAGS="${{ env.GHCR_IMAGE }}:v1-dev-single"
-          if [[ "${{ needs.extract-version.outputs.has_dockerhub_secrets }}" == "true" ]]; then
-            TAGS="${TAGS},${{ env.DOCKERHUB_IMAGE }}:v1-dev-single"
-          fi
           echo "tags=${TAGS}" >> $GITHUB_OUTPUT
 
       - name: Build and push single-container image
@@ -235,6 +199,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.tags.outputs.tags }}
+
 
   summary:
     needs: [extract-version, build-regular, build-single]
@@ -254,18 +219,12 @@ jobs:
 
             if [[ "${{ needs.build-regular.result }}" == "success" ]]; then
               echo "✅ **Regular:** \`${{ env.GHCR_IMAGE }}:v1-dev\`" >> $GITHUB_STEP_SUMMARY
-              if [[ "${{ needs.extract-version.outputs.has_dockerhub_secrets }}" == "true" ]]; then
-                echo "✅ **Regular (Docker Hub):** \`${{ env.DOCKERHUB_IMAGE }}:v1-dev\`" >> $GITHUB_STEP_SUMMARY
-              fi
             else
               echo "❌ **Regular:** Build failed" >> $GITHUB_STEP_SUMMARY
             fi
 
             if [[ "${{ needs.build-single.result }}" == "success" ]]; then
               echo "✅ **Single:** \`${{ env.GHCR_IMAGE }}:v1-dev-single\`" >> $GITHUB_STEP_SUMMARY
-              if [[ "${{ needs.extract-version.outputs.has_dockerhub_secrets }}" == "true" ]]; then
-                echo "✅ **Single (Docker Hub):** \`${{ env.DOCKERHUB_IMAGE }}:v1-dev-single\`" >> $GITHUB_STEP_SUMMARY
-              fi
             elif [[ "${{ needs.build-single.result }}" == "skipped" ]]; then
               echo "⏭️ **Single:** Skipped" >> $GITHUB_STEP_SUMMARY
             else
