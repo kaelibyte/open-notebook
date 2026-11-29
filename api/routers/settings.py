@@ -2,6 +2,7 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException
 from loguru import logger
+from pydantic import SecretStr
 
 from api.models import SettingsResponse, SettingsUpdate
 from open_notebook.domain.content_settings import ContentSettings
@@ -125,7 +126,11 @@ async def update_settings(settings_update: SettingsUpdate):
         # model_fields_set, not a None check: an explicit "" must clear the
         # token, while omitting the field leaves a stored token untouched.
         if "mineru_api_key" in settings_update.model_fields_set:
-            settings.mineru_api_key = settings_update.mineru_api_key or None
+            # The field is SecretStr; "" clears it, a value replaces it.
+            submitted_token = (settings_update.mineru_api_key or "").strip()
+            settings.mineru_api_key = (
+                SecretStr(submitted_token) if submitted_token else None
+            )
 
         await settings.update()
 

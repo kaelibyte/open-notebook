@@ -261,10 +261,9 @@ async def content_process(state: SourceState) -> dict:
         # field must leave the CCORE_DOCLING_VISION_* worker variables in
         # effect, since ContentCoreConfig prefers explicit kwargs over its env
         # vars.
-        if settings.has_mineru_api_key():
-            mineru_config = MinerUConfig(
-                token=settings.mineru_api_key.get_secret_value()
-            )
+        mineru_token = settings.mineru_api_key
+        if mineru_token is not None and mineru_token.get_secret_value():
+            mineru_config = MinerUConfig(token=mineru_token.get_secret_value())
         if settings.docling_vision:
             for field in _DOCLING_VISION_SETTINGS:
                 value = (getattr(settings, field) or "").strip()

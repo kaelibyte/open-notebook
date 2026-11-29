@@ -226,7 +226,9 @@ async def _mineru_request_upload_url(
     urls = data.get("file_urls") or []
     batch_id = data.get("batch_id")
     if not urls or not batch_id:
-        raise PdfEngineError("mineru", "upload URL response was missing a URL or batch id")
+        raise PdfEngineError(
+            "mineru", "upload URL response was missing a URL or batch id"
+        )
     return str(batch_id), urls[0]
 
 
@@ -340,7 +342,9 @@ NATIVE_PDF_ENGINES = ("marker", "mineru")
 
 def is_native_pdf_engine(engine: Optional[str]) -> bool:
     """Whether ``engine`` names a PDF engine implemented here."""
-    return bool(engine) and engine.strip().lower() in NATIVE_PDF_ENGINES
+    if not engine:
+        return False
+    return engine.strip().lower() in NATIVE_PDF_ENGINES
 
 
 def pdf_engine_chain(engine: Optional[str]) -> list[str]:

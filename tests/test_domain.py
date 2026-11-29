@@ -999,6 +999,7 @@ class TestContentSettingsMineruToken:
         assert stored.startswith("pbkdf2v1:")
         assert "tok-abc123" not in stored
         # Callers need the plaintext to send it to the API.
+        assert settings.mineru_api_key is not None
         assert settings.mineru_api_key.get_secret_value() == "tok-abc123"
 
     def test_loaded_ciphertext_is_not_double_wrapped(self):

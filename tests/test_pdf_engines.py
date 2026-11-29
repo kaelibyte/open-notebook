@@ -189,11 +189,11 @@ class TestFallbackChain:
             order.append("content-core")
             return _output("from content-core")
 
-        monkeypatch.setattr(
-            pdf_engines,
-            "extract_pdf_marker",
-            lambda _p: order.append("marker") or _output("marker"),
-        )
+        def marker_records_call(_path):
+            order.append("marker")
+            return _output("marker")
+
+        monkeypatch.setattr(pdf_engines, "extract_pdf_marker", marker_records_call)
         monkeypatch.setattr(pdf_engines, "extract_pdf_mineru", mineru_fail)
 
         await extract_pdf(

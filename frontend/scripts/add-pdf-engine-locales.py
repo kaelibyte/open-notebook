@@ -133,8 +133,15 @@ STRINGS = {
 }
 
 ANCHOR = "    enableDoclingHint:"
-ORDER = ["marker", "mineru", "enableMarkerHint", "mineruApiKey", "mineruApiKeyHint",
-         "mineruApiKeyConfigured", "mineruClearApiKey"]
+ORDER = [
+    "marker",
+    "mineru",
+    "enableMarkerHint",
+    "mineruApiKey",
+    "mineruApiKeyHint",
+    "mineruApiKeyConfigured",
+    "mineruClearApiKey",
+]
 
 
 def js_string(value: str) -> str:
