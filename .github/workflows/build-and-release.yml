@@ -83,14 +83,6 @@ jobs:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      - name: Cache Docker layers
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/.buildx-cache
-          key: ${{ runner.os }}-buildx-regular-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-buildx-regular-
-
       - name: Prepare Docker tags for regular build
         id: tags-regular
         env:
@@ -135,11 +127,6 @@ jobs:
           push: true
           tags: ${{ steps.tags-regular.outputs.tags }}
 
-      - name: Move cache
-        run: |
-          rm -rf /tmp/.buildx-cache
-          mv /tmp/.buildx-cache-new /tmp/.buildx-cache
-
   build-single:
     needs: extract-version
     runs-on: blacksmith-4vcpu-ubuntu-2604
@@ -172,14 +159,6 @@ jobs:
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
-
-      - name: Cache Docker layers
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/.buildx-cache-single
-          key: ${{ runner.os }}-buildx-single-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-buildx-single-
 
       - name: Prepare Docker tags for single build
         id: tags-single
@@ -224,11 +203,6 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.tags-single.outputs.tags }}
-
-      - name: Move cache
-        run: |
-          rm -rf /tmp/.buildx-cache-single
-          mv /tmp/.buildx-cache-single-new /tmp/.buildx-cache-single
 
   summary:
     needs: [extract-version, build-regular, build-single]

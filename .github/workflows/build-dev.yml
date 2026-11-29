@@ -151,15 +151,6 @@ jobs:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      - name: Cache Docker layers
-        if: needs.extract-version.outputs.is_push_to_main == 'true' || needs.changes.outputs.image == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/.buildx-cache-dev
-          key: ${{ runner.os }}-buildx-dev-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-buildx-dev-
-
       - name: Prepare Docker tags
         id: tags
         if: needs.extract-version.outputs.is_push_to_main == 'true' || needs.changes.outputs.image == 'true'
@@ -190,12 +181,6 @@ jobs:
           platforms: ${{ steps.tags.outputs.platforms }}
           push: ${{ steps.tags.outputs.push }}
           tags: ${{ steps.tags.outputs.tags }}
-
-      - name: Move cache
-        if: needs.extract-version.outputs.is_push_to_main == 'true' || needs.changes.outputs.image == 'true'
-        run: |
-          rm -rf /tmp/.buildx-cache-dev
-          mv /tmp/.buildx-cache-dev-new /tmp/.buildx-cache-dev
 
   build-single:
     needs: extract-version
@@ -232,14 +217,6 @@ jobs:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
 
-      - name: Cache Docker layers
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/.buildx-cache-dev-single
-          key: ${{ runner.os }}-buildx-dev-single-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-buildx-dev-single-
-
       - name: Prepare Docker tags
         id: tags
         run: |
@@ -258,11 +235,6 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.tags.outputs.tags }}
-
-      - name: Move cache
-        run: |
-          rm -rf /tmp/.buildx-cache-dev-single
-          mv /tmp/.buildx-cache-dev-single-new /tmp/.buildx-cache-dev-single
 
   summary:
     needs: [extract-version, build-regular, build-single]
