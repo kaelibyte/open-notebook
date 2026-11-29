@@ -2,9 +2,9 @@ name: Tests
 
 on:
   pull_request:
-    branches: [main]
+    branches: [feat/asymmetric-passage-search]
   push:
-    branches: [main]
+    branches: [feat/asymmetric-passage-search]
     paths-ignore:
       - '**.md'
       - 'docs/**'

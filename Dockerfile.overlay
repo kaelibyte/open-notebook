@@ -1,13 +1,14 @@
-# Overlay image: upstream Open Notebook with the asymmetric-retrieval change.
+# Overlay image: upstream Open Notebook with the asymmetric-retrieval change and
+# marker/MinerU PDF extraction.
 #
 # Base is pinned to the same release the deployment was running, so nothing but
-# the listed files differs from `lfnovo/open_notebook:v1-latest`.
+# the listed files differs from `kaelibyte/open_notebook:v1-latest`.
 #
-# Why copy files instead of `COPY . /app`: the change touches four Python files
-# and one new module. Copying the whole tree would also replace the
-# pre-built Next.js frontend and the uv virtualenv, which this change does not
+# Why copy files instead of `COPY . /app`: the changes touch a known set of
+# Python files and two new modules. Copying the whole tree would also replace the
+# pre-built Next.js frontend and the uv virtualenv, which these changes do not
 # touch and which upstream's builder stages produce correctly.
-FROM lfnovo/open_notebook:v1-latest
+FROM kaelibyte/open_notebook:v1-latest
 
 # 1. Search marks its embedding as query-side, and ingest stays document-side.
 COPY open_notebook/domain/notebook.py /app/open_notebook/domain/notebook.py
@@ -23,7 +24,37 @@ COPY open_notebook/ai/models.py /app/open_notebook/ai/models.py
 # 4. Lets Esperanto's OpenAI-compatible provider forward task_type.
 COPY open_notebook/ai/_esperanto_patches.py /app/open_notebook/ai/_esperanto_patches.py
 
-# 5. Clears stale bytecode so the interpreter cannot execute the baked-in .pyc
-#    for the modules replaced above.
-RUN find /app/open_notebook -name '__pycache__' -type d -prune -exec rm -rf {} + \
-    && /app/.venv/bin/python -c "import open_notebook.ai.models, open_notebook.utils.embedding, open_notebook.domain.notebook, open_notebook.domain.passage_search; print('overlay imports OK')"
+# 5. PDF engines: PDFs route through marker -> MinerU -> content-core.
+COPY open_notebook/utils/pdf_engines.py /app/open_notebook/utils/pdf_engines.py
+COPY open_notebook/utils/runtime_capabilities.py /app/open_notebook/utils/runtime_capabilities.py
+COPY open_notebook/domain/content_settings.py /app/open_notebook/domain/content_settings.py
+COPY open_notebook/graphs/source.py /app/open_notebook/graphs/source.py
+COPY api/models.py /app/api/models.py
+COPY api/routers/settings.py /app/api/routers/settings.py
+COPY api/routers/capabilities.py /app/api/routers/capabilities.py
+
+# 6. marker is baked in rather than installed at boot, so the marker default
+#    works on the first request instead of after a multi-minute install.
+#
+#    marker-pdf 2.2.x and MinerU >= 4.1 cannot share a virtualenv: marker needs
+#    pdftext, which pins pypdfium2==5.10.1, while MinerU >= 4.1 needs
+#    pypdfium2>=5.13.0. MinerU is therefore used through its hosted API and is
+#    NOT installed here.
+#
+#    Pinned to the 2.2.x line: the adapter calls PdfConverter/create_model_dict/
+#    text_from_rendered, which a major release could change.
+RUN uv pip install --python /app/.venv/bin/python "marker-pdf>=2.2.1,<2.3"
+
+# 7. Clears stale bytecode so the interpreter cannot execute the baked-in .pyc
+#    for the modules replaced above, then proves the overlay imports.
+RUN find /app/open_notebook /app/api -name '__pycache__' -type d -prune -exec rm -rf {} + \
+    && /app/.venv/bin/python -c "\
+import open_notebook.ai.models, open_notebook.utils.embedding, \
+open_notebook.domain.notebook, open_notebook.domain.passage_search, \
+open_notebook.utils.pdf_engines, open_notebook.domain.content_settings, \
+open_notebook.graphs.source, api.routers.settings, api.routers.capabilities; \
+print('overlay imports OK')" \
+    && /app/.venv/bin/python -c "\
+import importlib.util, sys; \
+sys.exit(0 if importlib.util.find_spec('marker') else 1)" \
+    && echo 'marker present'
