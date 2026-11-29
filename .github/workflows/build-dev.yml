@@ -28,6 +28,9 @@ permissions:
 
 env:
   GHCR_IMAGE: ghcr.io/kaelibyte/open-notebook
+  # Published only when DOCKER_USERNAME/DOCKER_PASSWORD are configured; GHCR is
+  # always the primary registry.
+  DOCKERHUB_IMAGE: kaelibyte/kaeli-notebook
 
 jobs:
   extract-version:
@@ -35,6 +38,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       is_push_to_main: ${{ steps.check.outputs.is_push_to_main }}
+      has_dockerhub_secrets: ${{ steps.check.outputs.has_dockerhub_secrets }}
     steps:
       - name: Checkout
         uses: useblacksmith/checkout@v1 # v7.0.1
@@ -48,7 +52,20 @@ jobs:
 
       - name: Check environment
         id: check
+        env:
+          SECRET_DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+          SECRET_DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
         run: |
+          # Docker Hub is optional: without both secrets the build publishes to
+          # GHCR alone instead of failing.
+          if [[ -n "$SECRET_DOCKER_USERNAME" && -n "$SECRET_DOCKER_PASSWORD" ]]; then
+            echo "has_dockerhub_secrets=true" >> $GITHUB_OUTPUT
+            echo "Docker Hub credentials available"
+          else
+            echo "has_dockerhub_secrets=false" >> $GITHUB_OUTPUT
+            echo "Docker Hub credentials not available"
+          fi
+
           # Check if this is a push to main (not a PR)
           if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == "refs/heads/main" ]]; then
             echo "is_push_to_main=true" >> $GITHUB_OUTPUT
@@ -130,6 +147,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Login to Docker Hub
+        if: needs.extract-version.outputs.is_push_to_main == 'true' && needs.extract-version.outputs.has_dockerhub_secrets == 'true'
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
 
       - name: Prepare Docker tags
         id: tags
@@ -138,6 +162,9 @@ jobs:
           if [[ "${{ needs.extract-version.outputs.is_push_to_main }}" == "true" ]]; then
             # Push to main: build and push v1-dev tags
             TAGS="${{ env.GHCR_IMAGE }}:v1-dev"
+            if [[ "${{ needs.extract-version.outputs.has_dockerhub_secrets }}" == "true" ]]; then
+              TAGS="${TAGS},${{ env.DOCKERHUB_IMAGE }}:v1-dev"
+            fi
             echo "tags=${TAGS}" >> $GITHUB_OUTPUT
             echo "push=true" >> $GITHUB_OUTPUT
             echo "platforms=linux/amd64,linux/arm64" >> $GITHUB_OUTPUT
@@ -188,11 +215,21 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Login to Docker Hub
+        if: needs.extract-version.outputs.has_dockerhub_secrets == 'true'
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
 
       - name: Prepare Docker tags
         id: tags
         run: |
           TAGS="${{ env.GHCR_IMAGE }}:v1-dev-single"
+          if [[ "${{ needs.extract-version.outputs.has_dockerhub_secrets }}" == "true" ]]; then
+            TAGS="${TAGS},${{ env.DOCKERHUB_IMAGE }}:v1-dev-single"
+          fi
           echo "tags=${TAGS}" >> $GITHUB_OUTPUT
 
       - name: Build and push single-container image
@@ -224,12 +261,18 @@ jobs:
 
             if [[ "${{ needs.build-regular.result }}" == "success" ]]; then
               echo "✅ **Regular:** \`${{ env.GHCR_IMAGE }}:v1-dev\`" >> $GITHUB_STEP_SUMMARY
+              if [[ "${{ needs.extract-version.outputs.has_dockerhub_secrets }}" == "true" ]]; then
+                echo "✅ **Regular (Docker Hub):** \`${{ env.DOCKERHUB_IMAGE }}:v1-dev\`" >> $GITHUB_STEP_SUMMARY
+              fi
             else
               echo "❌ **Regular:** Build failed" >> $GITHUB_STEP_SUMMARY
             fi
 
             if [[ "${{ needs.build-single.result }}" == "success" ]]; then
               echo "✅ **Single:** \`${{ env.GHCR_IMAGE }}:v1-dev-single\`" >> $GITHUB_STEP_SUMMARY
+              if [[ "${{ needs.extract-version.outputs.has_dockerhub_secrets }}" == "true" ]]; then
+                echo "✅ **Single (Docker Hub):** \`${{ env.DOCKERHUB_IMAGE }}:v1-dev-single\`" >> $GITHUB_STEP_SUMMARY
+              fi
             elif [[ "${{ needs.build-single.result }}" == "skipped" ]]; then
               echo "⏭️ **Single:** Skipped" >> $GITHUB_STEP_SUMMARY
             else

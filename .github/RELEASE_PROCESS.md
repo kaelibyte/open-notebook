@@ -99,14 +99,22 @@ are not release regressions become backlog issues instead of scope creep.
    credentials): trigger the *Build and Release* workflow with
    `push_latest=false`. Local `make docker-push` also works but requires
    `docker login` on both registries.
+
+   **Registries:** images always publish to GHCR
+   (`ghcr.io/kaelibyte/open-notebook`). Docker Hub
+   (`kaelibyte/kaeli-notebook`) is published only when the repository has
+   `DOCKER_USERNAME` and `DOCKER_PASSWORD` secrets; without them the build still
+   succeeds, publishes to GHCR alone, and the run summary reports Docker Hub as
+   skipped.
 5. **Verify the pushed image** (bucket C, final gate): run it locally with
    `make release-stack TAG=<version> [DUMP=<dev-data-dump>]` — a browsable,
    isolated stack, optionally with a copy of real data — and walk the core
    flows in the browser.
 6. Publish the GitHub release. A non-prerelease publication triggers the
    workflow again and pushes the `v1-latest` tags automatically.
-7. Verify the `v1-latest` manifests on Docker Hub and GHCR (both arches, both
-   variants), and mark shipped issues with `released`.
+7. Verify the `v1-latest` manifests on GHCR (both arches, both variants) and on
+   Docker Hub when its secrets are configured, then mark shipped issues with
+   `released`.
 
 ## Communication
 
