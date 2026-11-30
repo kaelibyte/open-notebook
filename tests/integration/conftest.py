@@ -49,6 +49,44 @@ def _missing(message: str) -> None:
     pytest.skip(message)
 
 
+def _linux_port_publishing_error(stack: "OntologyStack") -> str | None:
+    """Explain an unreachable API that is running but never published.
+
+    On Linux, Docker publishes host ports through a userland proxy bound to
+    `userland-proxy-path` in daemon.json. A daemon with that set to `false`
+    serves the API inside the project network but nothing listens on the host,
+    so this is a runner configuration gap rather than an application failure.
+    """
+    containers = stack.compose("ps", "--status", "running", "--services", check=False)
+    if "api" not in containers.stdout.split():
+        return None
+    inspect = stack.compose("ps", "-q", "api", check=False)
+    container_id = inspect.stdout.strip().splitlines()
+    if not container_id:
+        return None
+    docker_server = _run(
+        ["docker", "inspect", "--format", "{{.State.Status}}", container_id[0]],
+        env=stack.env,
+        timeout=30,
+    )
+    if docker_server.returncode or "running" not in docker_server.stdout:
+        return None
+    daemon = _run(
+        ["docker", "info", "--format", "{{json .ServerVersion}}"],
+        env=stack.env,
+        timeout=30,
+    )
+    return (
+        "The api container is running but its published port is unreachable "
+        "from the host"
+        + (f" (docker {daemon.stdout.strip()})" if daemon.returncode == 0 else "")
+        + ". On Linux this happens when the Docker daemon disables the "
+        'userland proxy (`"userland-proxy": false`), which also sets '
+        "iptables-only port publishing that an internal-only network cannot "
+        "use. Run this job on a runner with the default `userland-proxy: true`."
+    )
+
+
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind(("127.0.0.1", 0))
@@ -92,7 +130,13 @@ class OntologyStack:
         input_text: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         compose_files = [COMPOSE]
-        if sys.platform == "darwin":
+        # Docker Desktop does not publish ports for internal-only networks, so
+        # it needs the test-only ingress. Linux publishes the production ports
+        # directly and must exercise the real file.
+        if (
+            sys.platform == "darwin"
+            or os.environ.get("ONTOLOGY_TEST_LOOPBACK_INGRESS") == "1"
+        ):
             compose_files.append(DARWIN_TEST_COMPOSE)
         file_arguments = [
             argument for path in compose_files for argument in ("-f", str(path))
@@ -298,15 +342,24 @@ def ontology_stack(host_http_server: int) -> Iterator[OntologyStack]:
             deadline = time.monotonic() + 240
             last_error = ""
             while time.monotonic() < deadline:
+                reachable = False
                 try:
                     with urllib.request.urlopen(
                         f"{stack.api_url}/health", timeout=3
                     ) as response:
-                        if response.status == 200:
-                            break
+                        reachable = response.status == 200
                 except Exception as error:
                     last_error = str(error)
-                    time.sleep(2)
+                if reachable:
+                    break
+                platform_error = (
+                    _linux_port_publishing_error(stack)
+                    if sys.platform.startswith("linux")
+                    else None
+                )
+                if platform_error:
+                    _missing(platform_error)
+                time.sleep(2)
             else:
                 raise AssertionError(
                     f"API did not become healthy: {last_error}\n{stack.logs()}"
