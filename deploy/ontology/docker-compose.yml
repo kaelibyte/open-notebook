@@ -1,0 +1,275 @@
+x-container-security: &container-security
+  cap_drop:
+    - ALL
+  privileged: false
+  security_opt:
+    - no-new-privileges:true
+
+x-app-environment: &app-environment
+  API_HOST: 0.0.0.0
+  CCORE_DOC_ENGINE: simple
+  CCORE_URL_ENGINE: simple
+  HF_DATASETS_OFFLINE: "1"
+  HF_HUB_DISABLE_TELEMETRY: "1"
+  HF_HUB_OFFLINE: "1"
+  LANGCHAIN_TRACING_V2: "false"
+  LANGSMITH_TRACING: "false"
+  OPEN_NOTEBOOK_ENABLE_CRAWL4AI: "false"
+  OPEN_NOTEBOOK_ENABLE_DOCLING: "false"
+  OPEN_NOTEBOOK_ENABLE_MARKER: "false"
+  OPEN_NOTEBOOK_ENCRYPTION_KEY_FILE: /run/secrets/encryption_key
+  OPEN_NOTEBOOK_ONTOLOGY_EMBEDDING_ENDPOINTS: http://embedding:8080/v1
+  OPEN_NOTEBOOK_ONTOLOGY_ENABLED: "true"
+  OPEN_NOTEBOOK_ONTOLOGY_MODEL_ENDPOINTS: http://model:11434
+  OPEN_NOTEBOOK_ONTOLOGY_PARSER_ENDPOINTS: http://parser:11235
+  OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_PATH: /opt/open-ontologies/open-ontologies
+  OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_SCRATCH_ROOT: /app/data/ontology/verifier-runs
+  OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_SHA256: ${ONTOLOGY_VERIFIER_SHA256:?set ONTOLOGY_VERIFIER_SHA256}
+  OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_VERSION: "2.1.0"
+  OPEN_ONTOLOGIES_STORAGE_MODE: memory
+  SURREAL_DATABASE: open_notebook
+  SURREAL_NAMESPACE: open_notebook
+  SURREAL_URL: ws://surrealdb:8000/rpc
+  SURREAL_USER: root
+  TIKTOKEN_CACHE_DIR: /app/tiktoken-cache
+  TRANSFORMERS_OFFLINE: "1"
+  UV_NO_SYNC: "1"
+
+x-verifier-mount: &verifier-mount
+  type: bind
+  source: ${ONTOLOGY_VERIFIER_HOST_PATH:?set ONTOLOGY_VERIFIER_HOST_PATH}
+  target: /opt/open-ontologies/open-ontologies
+  read_only: true
+
+services:
+  shell-init:
+    <<: *container-security
+    image: ${ONTOLOGY_SHELL_IMAGE:?set ONTOLOGY_SHELL_IMAGE}
+    entrypoint: ["/bin/busybox", "true"]
+    network_mode: none
+    pull_policy: if_not_present
+    restart: "no"
+    volumes:
+      # Docker seeds a new named volume with the image's /bin, including the
+      # static busybox binary needed by the distroless SurrealDB image.
+      - type: volume
+        source: shell-bin
+        target: /bin
+
+  surrealdb:
+    <<: *container-security
+    image: ${ONTOLOGY_SURREAL_IMAGE:?set ONTOLOGY_SURREAL_IMAGE}
+    entrypoint: ["/opt/shell/busybox", "sh", "-c"]
+    command:
+      - >-
+        export SURREAL_PASS="$$(/opt/shell/busybox cat /run/secrets/surreal_password)";
+        exec /surreal start --log info rocksdb:/mydata/mydatabase.db
+    environment:
+      SURREAL_EXPERIMENTAL_GRAPHQL: "true"
+      SURREAL_USER: root
+    depends_on:
+      shell-init:
+        condition: service_completed_successfully
+    networks:
+      - database
+    pull_policy: if_not_present
+    restart: unless-stopped
+    secrets:
+      - surreal_password
+    user: root
+    volumes:
+      - type: volume
+        source: surreal-data
+        target: /mydata
+      - type: volume
+        source: shell-bin
+        target: /opt/shell
+        read_only: true
+
+  api:
+    <<: *container-security
+    image: ${ONTOLOGY_APP_IMAGE:?set ONTOLOGY_APP_IMAGE}
+    command:
+      - sh
+      - -c
+      - >-
+        export SURREAL_PASSWORD="$$(cat /run/secrets/surreal_password)";
+        exec uv run --no-sync uvicorn api.main:app --host 0.0.0.0 --port 5055
+    environment:
+      <<: *app-environment
+      CORS_ORIGINS: http://127.0.0.1:${ONTOLOGY_UI_PORT:-8502},http://localhost:${ONTOLOGY_UI_PORT:-8502}
+      OPEN_NOTEBOOK_ONTOLOGY_OPERATOR_ID: ${ONTOLOGY_OPERATOR_ID:-ontology-operator}
+      OPEN_NOTEBOOK_ONTOLOGY_OPERATOR_TOKEN_FILE: /run/secrets/operator_token
+      OPEN_NOTEBOOK_PASSWORD_FILE: /run/secrets/app_password
+    depends_on:
+      surrealdb:
+        condition: service_started
+    networks:
+      - app
+      - database
+      - endpoints
+    ports:
+      - host_ip: 127.0.0.1
+        target: 5055
+        published: "${ONTOLOGY_API_PORT:-5055}"
+        protocol: tcp
+    pull_policy: if_not_present
+    restart: unless-stopped
+    secrets:
+      - app_password
+      - encryption_key
+      - operator_token
+      - surreal_password
+    volumes:
+      - type: volume
+        source: notebook-data
+        target: /app/data
+      - *verifier-mount
+
+  worker:
+    <<: *container-security
+    image: ${ONTOLOGY_APP_IMAGE:?set ONTOLOGY_APP_IMAGE}
+    command:
+      - sh
+      - -c
+      - >-
+        export SURREAL_PASSWORD="$$(cat /run/secrets/surreal_password)";
+        exec uv run --no-sync surreal-commands-worker --import-modules commands --max-tasks 1
+    environment:
+      <<: *app-environment
+      OPEN_NOTEBOOK_WORKER_MAX_TASKS: "1"
+    depends_on:
+      surrealdb:
+        condition: service_started
+    networks:
+      - database
+      - endpoints
+    pull_policy: if_not_present
+    restart: unless-stopped
+    secrets:
+      - encryption_key
+      - surreal_password
+    volumes:
+      - type: volume
+        source: notebook-data
+        target: /app/data
+      - *verifier-mount
+
+  frontend:
+    <<: *container-security
+    image: ${ONTOLOGY_APP_IMAGE:?set ONTOLOGY_APP_IMAGE}
+    working_dir: /app/frontend
+    command:
+      - sh
+      - -c
+      - >-
+        /app/scripts/wait-for-api.sh &&
+        HOSTNAME=0.0.0.0 exec node server.js
+    environment:
+      API_URL: http://127.0.0.1:${ONTOLOGY_API_PORT:-5055}
+      INTERNAL_API_URL: http://api:5055
+      NODE_ENV: production
+      PORT: "8502"
+    depends_on:
+      api:
+        condition: service_started
+    networks:
+      - app
+    ports:
+      - host_ip: 127.0.0.1
+        target: 8502
+        published: "${ONTOLOGY_UI_PORT:-8502}"
+        protocol: tcp
+    pull_policy: if_not_present
+    restart: unless-stopped
+
+  model:
+    <<: *container-security
+    image: ${ONTOLOGY_FIXTURE_IMAGE:?set ONTOLOGY_FIXTURE_IMAGE}
+    command: ["python", "/opt/ontology/synthetic_service.py", "--role", "model", "--port", "11434"]
+    environment:
+      PYTHONUNBUFFERED: "1"
+    networks:
+      - endpoints
+    profiles: ["test"]
+    pull_policy: if_not_present
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ./fixtures/synthetic_service.py
+        target: /opt/ontology/synthetic_service.py
+        read_only: true
+
+  embedding:
+    <<: *container-security
+    image: ${ONTOLOGY_FIXTURE_IMAGE:?set ONTOLOGY_FIXTURE_IMAGE}
+    command: ["python", "/opt/ontology/synthetic_service.py", "--role", "embedding", "--port", "8080"]
+    environment:
+      PYTHONUNBUFFERED: "1"
+    networks:
+      - endpoints
+    profiles: ["test"]
+    pull_policy: if_not_present
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ./fixtures/synthetic_service.py
+        target: /opt/ontology/synthetic_service.py
+        read_only: true
+
+  parser:
+    <<: *container-security
+    image: ${ONTOLOGY_FIXTURE_IMAGE:?set ONTOLOGY_FIXTURE_IMAGE}
+    command: ["python", "/opt/ontology/synthetic_service.py", "--role", "parser", "--port", "11235"]
+    environment:
+      PYTHONUNBUFFERED: "1"
+    networks:
+      - endpoints
+    profiles: ["test"]
+    pull_policy: if_not_present
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ./fixtures/synthetic_service.py
+        target: /opt/ontology/synthetic_service.py
+        read_only: true
+
+  unapproved:
+    <<: *container-security
+    image: ${ONTOLOGY_FIXTURE_IMAGE:?set ONTOLOGY_FIXTURE_IMAGE}
+    command: ["python", "/opt/ontology/synthetic_service.py", "--role", "unapproved", "--port", "18080"]
+    environment:
+      PYTHONUNBUFFERED: "1"
+    networks:
+      - endpoints
+    profiles: ["test"]
+    pull_policy: if_not_present
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ./fixtures/synthetic_service.py
+        target: /opt/ontology/synthetic_service.py
+        read_only: true
+
+networks:
+  app:
+    internal: true
+  database:
+    internal: true
+  endpoints:
+    internal: true
+
+secrets:
+  app_password:
+    file: ${ONTOLOGY_APP_PASSWORD_FILE:?set ONTOLOGY_APP_PASSWORD_FILE}
+  encryption_key:
+    file: ${ONTOLOGY_ENCRYPTION_KEY_FILE:?set ONTOLOGY_ENCRYPTION_KEY_FILE}
+  operator_token:
+    file: ${ONTOLOGY_OPERATOR_TOKEN_FILE:?set ONTOLOGY_OPERATOR_TOKEN_FILE}
+  surreal_password:
+    file: ${ONTOLOGY_SURREAL_PASSWORD_FILE:?set ONTOLOGY_SURREAL_PASSWORD_FILE}
+
+volumes:
+  notebook-data:
+  shell-bin:
+  surreal-data:

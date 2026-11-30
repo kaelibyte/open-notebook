@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "repository": "fabio-rovai/open-ontologies",
+  "release": "v2.1.0",
+  "version": "2.1.0",
+  "release_url": "https://github.com/fabio-rovai/open-ontologies/releases/tag/v2.1.0",
+  "shasums": {
+    "url": "https://github.com/fabio-rovai/open-ontologies/releases/download/v2.1.0/SHASUMS.txt",
+    "sha256": "5d194f6db15687ef406178ad6cd0657fe27014845224a1c963dd3fa5970719ff"
+  },
+  "assets": {
+    "linux-x86_64": {
+      "name": "open-ontologies-x86_64-unknown-linux-gnu",
+      "url": "https://github.com/fabio-rovai/open-ontologies/releases/download/v2.1.0/open-ontologies-x86_64-unknown-linux-gnu",
+      "sha256": "ead03c7148a66ea0fe01cbdaa289d47361c2a4d54619a60f805a72a2c57e81bb",
+      "size": 83270600
+    },
+    "darwin-aarch64": {
+      "name": "open-ontologies-aarch64-apple-darwin",
+      "url": "https://github.com/fabio-rovai/open-ontologies/releases/download/v2.1.0/open-ontologies-aarch64-apple-darwin",
+      "sha256": "493f6db51550112528d19f3ca88caf133b46c2a9054a195a98bc588b57ba07b6",
+      "size": 67914112
+    },
+    "darwin-x86_64": {
+      "name": "open-ontologies-x86_64-apple-darwin",
+      "url": "https://github.com/fabio-rovai/open-ontologies/releases/download/v2.1.0/open-ontologies-x86_64-apple-darwin",
+      "sha256": "d2aacac75b2301eb3ce8f49000a8cc0bc7dd7edbf01fa36ac422ffdf4aaf11ee",
+      "size": 74965744
+    },
+    "windows-x86_64": {
+      "name": "open-ontologies-x86_64-pc-windows-msvc.exe",
+      "url": "https://github.com/fabio-rovai/open-ontologies/releases/download/v2.1.0/open-ontologies-x86_64-pc-windows-msvc.exe",
+      "sha256": "1d81ff3933868bfed001b63d8bdd6f9cb3c0807389d4e3064a51a41d7d60f480",
+      "size": 63808512
+    }
+  },
+  "certificate_checker": {
+    "linux-x86_64": {
+      "name": "oo-cert-x86_64-unknown-linux-gnu",
+      "url": "https://github.com/fabio-rovai/open-ontologies/releases/download/v2.1.0/oo-cert-x86_64-unknown-linux-gnu",
+      "sha256": "68223b4db193783a52bd2810a66ce2ad3a3780f963a5ef84753564c051e3e532",
+      "size": 5371208
+    }
+  }
+}

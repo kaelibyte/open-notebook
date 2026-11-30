@@ -44,6 +44,7 @@ The Docker image runs the API, worker and frontend under supervisord (`superviso
 | `open_notebook/domain/` | Domain models on `ObjectModel` / `RecordModel` (`base.py`): `Notebook`, `Source`, `Note`, `SourceInsight`, `ChatSession`, `Transformation`, `Credential`, settings singletons |
 | `open_notebook/ai/` | `provider_registry.py` (provider metadata), `models.py` (`Model`, `DefaultModels`, `ModelManager`), `provision.py`, `key_provider.py`, `model_discovery.py`, `connection_tester.py` |
 | `open_notebook/graphs/` | LangGraph workflows (below) |
+| `open_notebook/ontology/` | Opt-in ontology mode: typed settings, operator authentication, operation readiness, local endpoint policy, parser/content-core boundaries, and the pinned Open Ontologies verifier. Absent unless `OPEN_NOTEBOOK_ONTOLOGY_ENABLED` and an app password are set |
 | `open_notebook/podcasts/` | `EpisodeProfile`, `SpeakerProfile`, `PodcastEpisode` |
 | `open_notebook/database/` | `repository.py` (`repo_query`, `repo_create`, …; one connection per call, no pool) and migrations |
 | `open_notebook/utils/` | Chunking, embedding, context building, encryption, error classification, URL validation |

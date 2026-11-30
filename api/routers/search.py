@@ -18,6 +18,7 @@ from open_notebook.exceptions import (
     OpenNotebookError,
 )
 from open_notebook.graphs.ask import graph as ask_graph
+from open_notebook.ontology.local_only import guard_ask_models
 
 router = APIRouter()
 
@@ -166,6 +167,11 @@ async def ask_knowledge_base(ask_request: AskRequest):
                 detail=f"Final answer model {ask_request.final_answer_model} not found",
             )
 
+        # In ontology mode, reject a hosted/non-allowlisted request model before
+        # the streaming response starts, where the error would only reach the
+        # client as an in-band event.
+        await guard_ask_models(strategy_model, answer_model, final_answer_model)
+
         # Check if embedding model is available
         if not await model_manager.get_embedding_model():
             raise HTTPException(
@@ -227,6 +233,8 @@ async def ask_knowledge_base_simple(ask_request: AskRequest):
                 status_code=400,
                 detail=f"Final answer model {ask_request.final_answer_model} not found",
             )
+
+        await guard_ask_models(strategy_model, answer_model, final_answer_model)
 
         # Check if embedding model is available
         if not await model_manager.get_embedding_model():

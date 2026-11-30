@@ -29,6 +29,8 @@ Authorization: Bearer <password>
 
 ```bash
 curl http://localhost:5055/api/notebooks -H "Authorization: Bearer $OPEN_NOTEBOOK_PASSWORD"
+
+Ontology operator mutations add a second, separately configured credential in `X-Open-Notebook-Operator-Token`. The app password alone is never enough for those routes.
 ```
 
 - If no password is set, auth is disabled and all requests pass.
@@ -56,6 +58,7 @@ Use `/docs` for request and response shapes. This map shows where things are:
 | Background jobs | `/api/commands/jobs`, `/api/commands/jobs/{job_id}` |
 | Embeddings | `/api/embed`, `/api/embeddings/rebuild` |
 | Settings and config | `/api/settings`, `/api/config`, `/api/capabilities`, `/api/languages`, `/api/auth/status` |
+| Ontology (opt-in) | `/api/ontology/readiness`, `/api/ontology/operator`, `/api/ontology/imports`, `/api/ontology/reviews`, `/api/ontology/snapshots/{id}/publish`. Registered only with `OPEN_NOTEBOOK_ONTOLOGY_ENABLED` and an app password; operator mutations additionally send `X-Open-Notebook-Operator-Token`. See [Ontology mode](../5-CONFIGURATION/ontology.md) |
 
 ## Async operations
 

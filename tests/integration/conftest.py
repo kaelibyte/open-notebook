@@ -1,0 +1,292 @@
+import hashlib
+import json
+import os
+import secrets as secret_values
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.request
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Iterator
+
+import httpx
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+COMPOSE = ROOT / "deploy/ontology/docker-compose.yml"
+ENV_EXAMPLE = ROOT / "deploy/ontology/.env.example"
+CONTAINER_PROBE = ROOT / "scripts/ontology/container_probe.py"
+DEFAULT_VERIFIER = (
+    ROOT / "deploy/ontology/open-ontologies-x86_64-unknown-linux-gnu"
+)
+DEFAULT_FIXTURE_IMAGE = (
+    "docker.io/library/python@sha256:"
+    "5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+)
+EXPECTED_VERIFIER_SHA256 = (
+    "ead03c7148a66ea0fe01cbdaa289d47361c2a4d54619a60f805a72a2c57e81bb"
+)
+FIXTURE_PORTS = {"model": 11434, "embedding": 8080, "parser": 11235, "unapproved": 18080}
+
+
+def _required() -> bool:
+    return os.getenv("ONTOLOGY_INTEGRATION_REQUIRED") == "1"
+
+
+def _missing(message: str) -> None:
+    if _required():
+        pytest.fail(message)
+    pytest.skip(message)
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        return int(listener.getsockname()[1])
+
+
+def _run(
+    command: list[str], *, env: dict[str, str], timeout: int = 60, input_text: str | None = None
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        command,
+        cwd=ROOT,
+        env=env,
+        input=input_text,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+@dataclass
+class OntologyStack:
+    project: str
+    env: dict[str, str]
+    temporary_directory: Path
+    api_url: str
+    ui_url: str
+    password: str
+    operator_token: str
+
+    def compose(
+        self,
+        *args: str,
+        check: bool = True,
+        timeout: int = 60,
+        input_text: str | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        result = _run(
+            [
+                "docker",
+                "compose",
+                "--env-file",
+                str(ENV_EXAMPLE),
+                "-p",
+                self.project,
+                "-f",
+                str(COMPOSE),
+                *args,
+            ],
+            env=self.env,
+            timeout=timeout,
+            input_text=input_text,
+        )
+        if check and result.returncode:
+            raise AssertionError(
+                f"Compose command failed: {' '.join(args)}\n"
+                f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+            )
+        return result
+
+    def exec_python(
+        self, service: str, source: str, *args: str, timeout: int = 45
+    ) -> subprocess.CompletedProcess[str]:
+        return self.compose(
+            "exec",
+            "-T",
+            service,
+            "/app/.venv/bin/python",
+            "-c",
+            source,
+            *args,
+            timeout=timeout,
+        )
+
+    def logs(self) -> str:
+        return self.compose(
+            "--profile",
+            "test",
+            "logs",
+            "--no-color",
+            "--tail",
+            "150",
+            check=False,
+        ).stdout
+
+    def down(self) -> None:
+        self.compose("down", "-v", "--remove-orphans", check=False, timeout=90)
+
+    def network_probe(self, service: str, denied_urls: list[str]) -> dict:
+        approved = [
+            f"http://model:{FIXTURE_PORTS['model']}/health",
+            f"http://embedding:{FIXTURE_PORTS['embedding']}/health",
+            f"http://parser:{FIXTURE_PORTS['parser']}/health",
+        ]
+        result = self.exec_python(
+            service,
+            CONTAINER_PROBE.read_text(encoding="utf-8"),
+            ",".join(approved),
+            ",".join(denied_urls),
+            timeout=60,
+        )
+        return json.loads(result.stdout.strip().splitlines()[-1])
+
+    def fixture_hits(self, fixture: str) -> list[dict]:
+        source = (
+            "import json,urllib.request; "
+            "print(json.dumps(json.load(urllib.request.urlopen("
+            f"'http://{fixture}:{FIXTURE_PORTS[fixture]}/__hits'))))"
+        )
+        result = self.exec_python("api", source)
+        return json.loads(result.stdout.strip().splitlines()[-1])
+
+    def gateway_url(self, port: int) -> str | None:
+        result = _run(
+            ["docker", "network", "inspect", f"{self.project}_endpoints"],
+            env=self.env,
+        )
+        if result.returncode:
+            return None
+        network = json.loads(result.stdout)[0]
+        for config in network.get("IPAM", {}).get("Config", []):
+            if config.get("Gateway"):
+                return f"http://{config['Gateway']}:{port}/"
+        return None
+
+    def fixture_image(self) -> str:
+        return self.env.get("ONTOLOGY_FIXTURE_IMAGE", DEFAULT_FIXTURE_IMAGE)
+
+
+class _HostHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b'{"status":"host-control"}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):
+        pass
+
+
+@pytest.fixture(scope="session")
+def host_http_server() -> Iterator[int]:
+    server = ThreadingHTTPServer(("0.0.0.0", 0), _HostHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield int(server.server_port)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.fixture(scope="session")
+def ontology_stack(host_http_server: int) -> Iterator[OntologyStack]:
+    if shutil.which("docker") is None:
+        _missing("Docker CLI is required for ontology integration tests")
+    environment = os.environ.copy()
+    docker_info = _run(["docker", "info", "--format", "{{.ServerVersion}}"], env=environment)
+    if docker_info.returncode:
+        _missing("A reachable Docker daemon is required for ontology integration tests")
+    if _required() and not environment.get("ONTOLOGY_APP_IMAGE"):
+        pytest.fail("Set ONTOLOGY_APP_IMAGE to the locally built PR image in required mode")
+
+    verifier = Path(
+        environment.get("ONTOLOGY_VERIFIER_HOST_PATH", str(DEFAULT_VERIFIER))
+    ).resolve()
+    if not verifier.is_file():
+        _missing(f"Pinned Linux AMD64 verifier is unavailable: {verifier}")
+    actual_digest = hashlib.sha256(verifier.read_bytes()).hexdigest()
+    if actual_digest != EXPECTED_VERIFIER_SHA256:
+        pytest.fail(f"Verifier digest mismatch for {verifier}: {actual_digest}")
+
+    with tempfile.TemporaryDirectory(prefix="ontology-integration-") as temporary:
+        temporary_path = Path(temporary)
+        secret_files = {}
+        for name in ("app_password", "encryption_key", "operator_token", "surreal_password"):
+            path = temporary_path / name
+            path.write_text(secret_values.token_hex(32), encoding="utf-8")
+            path.chmod(0o600)
+            secret_files[name] = path
+
+        environment.update(
+            {
+                "ONTOLOGY_APP_PASSWORD_FILE": str(secret_files["app_password"]),
+                "ONTOLOGY_ENCRYPTION_KEY_FILE": str(secret_files["encryption_key"]),
+                "ONTOLOGY_OPERATOR_TOKEN_FILE": str(secret_files["operator_token"]),
+                "ONTOLOGY_SURREAL_PASSWORD_FILE": str(secret_files["surreal_password"]),
+                "ONTOLOGY_VERIFIER_HOST_PATH": str(verifier),
+                "ONTOLOGY_VERIFIER_SHA256": EXPECTED_VERIFIER_SHA256,
+                "ONTOLOGY_OPERATOR_ID": "integration-operator",
+                "ONTOLOGY_API_PORT": str(_free_port()),
+                "ONTOLOGY_UI_PORT": str(_free_port()),
+                "ONTOLOGY_FIXTURE_IMAGE": environment.get(
+                    "ONTOLOGY_FIXTURE_IMAGE", DEFAULT_FIXTURE_IMAGE
+                ),
+            }
+        )
+        project = f"ontology-it-{os.getpid()}-{secret_values.token_hex(4)}"
+        stack = OntologyStack(
+            project=project,
+            env=environment,
+            temporary_directory=temporary_path,
+            api_url=f"http://127.0.0.1:{environment['ONTOLOGY_API_PORT']}",
+            ui_url=f"http://127.0.0.1:{environment['ONTOLOGY_UI_PORT']}",
+            password=secret_files["app_password"].read_text(encoding="utf-8"),
+            operator_token=secret_files["operator_token"].read_text(encoding="utf-8"),
+        )
+        try:
+            stack.compose("--profile", "test", "up", "-d", "--no-build", timeout=240)
+            deadline = time.monotonic() + 240
+            last_error = ""
+            while time.monotonic() < deadline:
+                try:
+                    with urllib.request.urlopen(f"{stack.api_url}/health", timeout=3) as response:
+                        if response.status == 200:
+                            break
+                except Exception as error:
+                    last_error = str(error)
+                    time.sleep(2)
+            else:
+                raise AssertionError(f"API did not become healthy: {last_error}\n{stack.logs()}")
+
+            probe = stack.network_probe("api", [])
+            unreachable = [item for item in probe["approved"] if not item["reachable"]]
+            if unreachable:
+                raise AssertionError(f"Synthetic services are not ready: {unreachable}")
+            yield stack
+        finally:
+            logs = stack.logs()
+            if logs:
+                print(logs)
+            stack.down()
+
+
+@pytest.fixture(scope="session")
+def api_client(ontology_stack: OntologyStack) -> Iterator[httpx.Client]:
+    with httpx.Client(
+        base_url=ontology_stack.api_url,
+        headers={"Authorization": f"Bearer {ontology_stack.password}"},
+        timeout=45,
+    ) as client:
+        yield client

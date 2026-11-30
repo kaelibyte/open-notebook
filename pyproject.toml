@@ -78,6 +78,14 @@ notebooks = [
 profile = "black"
 line_length = 88
 
+[tool.pytest.ini_options]
+# Docker, network and pinned-binary checks live in tests/integration and run in
+# their own CI job. The ordinary backend suite stays hermetic.
+markers = [
+    "integration: requires Docker, network access or a pinned external binary",
+]
+addopts = "-m 'not integration'"
+
 [tool.ruff]
 line-length = 88
 
