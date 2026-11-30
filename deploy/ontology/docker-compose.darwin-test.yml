@@ -7,10 +7,12 @@
 services:
   # The published bindings move to the ingress so exactly one address serves
   # the API and the UI, and the app containers keep no host port at all.
+  # !reset is required: a plain empty list lets Compose keep the inherited
+  # bindings from the base file.
   api:
-    ports: []
+    ports: !reset []
   frontend:
-    ports: []
+    ports: !reset []
   darwin-loopback-ingress:
     image: ${ONTOLOGY_FIXTURE_IMAGE:?set ONTOLOGY_FIXTURE_IMAGE}
     command:
@@ -50,3 +52,20 @@ services:
 networks:
   darwin-test-ingress:
     internal: false
+  # Docker's default internal bridge still forwards to host services that
+  # listen on the bridge address (172.18.0.1 and friends). The isolated gateway
+  # mode removes that route, so API and worker reach nothing on the host except
+  # what the fixtures provide. Declared here, before the first `up`, because a
+  # network that already exists is never recreated with new options.
+  app:
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+  database:
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+  endpoints:
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated

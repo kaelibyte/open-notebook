@@ -96,48 +96,6 @@ class OntologyStack:
     password: str
     operator_token: str
 
-    def isolate_protected_networks(self) -> bool:
-        """Deny the protected bridges a route to the host's own services.
-
-        Docker's default internal bridge still forwards to host services
-        listening on the bridge address. The isolated gateway mode removes
-        that route. Compose has no schema key for it yet, so the suite asks the
-        daemon to recreate the bridges with it; fixtures can be recreated under
-        the same profiles afterwards. Returns whether isolation is in effect.
-        """
-        isolated = True
-        for network in ("app", "endpoints", "database"):
-            name = f"{self.project}_{network}"
-            result = _run(
-                [
-                    "docker",
-                    "network",
-                    "create",
-                    "--internal",
-                    "--opt",
-                    "com.docker.network.bridge.gateway_mode_ipv4=isolated",
-                    "--opt",
-                    "com.docker.network.bridge.gateway_mode_ipv6=isolated",
-                    name,
-                ],
-                env=self.env,
-                timeout=60,
-            )
-            isolated = isolated and result.returncode == 0
-        if not isolated:
-            return False
-        # Recreate the services so they attach to the isolated bridges.
-        self.compose(
-            "--profile",
-            "test",
-            "up",
-            "-d",
-            "--no-build",
-            "--force-recreate",
-            timeout=240,
-        )
-        return True
-
     def wait_for_api(self, timeout: float = 240) -> None:
         """Point api_url at the address this stack verified as serving the API.
 
@@ -169,6 +127,14 @@ class OntologyStack:
             if published and published not in candidates:
                 candidates.append(published)
         return candidates
+
+    @staticmethod
+    def _health_ok(url: str) -> bool:
+        try:
+            with urllib.request.urlopen(f"{url}/health", timeout=3) as response:
+                return response.status == 200
+        except Exception:
+            return False
 
     def _published_loopback(self, service: str, target: str) -> str | None:
         result = self.compose("ps", "-q", service, check=False)
@@ -290,26 +256,27 @@ class OntologyStack:
         result = self.exec_python("api", source)
         return json.loads(result.stdout.strip().splitlines()[-1])
 
-    def gateway_url(self, port: int) -> str | None:
-        result = _run(
-            ["docker", "network", "inspect", f"{self.project}_endpoints"],
-            env=self.env,
-        )
-        if result.returncode:
-            return None
-        network = json.loads(result.stdout)[0]
-        for config in network.get("IPAM", {}).get("Config", []):
-            if config.get("Gateway"):
-                return f"http://{config['Gateway']}:{port}/"
-        return None
-
-    @staticmethod
-    def _health_ok(url: str) -> bool:
-        try:
-            with urllib.request.urlopen(f"{url}/health", timeout=3) as response:
-                return response.status == 200
-        except Exception:
-            return False
+    def verify_protected_networks(self) -> None:
+        """Fail unless the protected bridges carry the isolated gateway mode."""
+        for network in ("app", "database", "endpoints"):
+            name = f"{self.project}_{network}"
+            result = _run(
+                ["docker", "network", "inspect", name],
+                env=self.env,
+                timeout=30,
+            )
+            assert result.returncode == 0, f"Protected network {name} is missing"
+            inspected = json.loads(result.stdout)[0]
+            options = inspected.get("Options") or {}
+            assert inspected.get("Internal") is True, f"{name} is not internal"
+            for option in (
+                "com.docker.network.bridge.gateway_mode_ipv4",
+                "com.docker.network.bridge.gateway_mode_ipv6",
+            ):
+                assert options.get(option) == "isolated", (
+                    f"{name} does not define {option}: {options}"
+                )
+            assert not inspected.get("Containers", {}).get("attachments"), name
 
     def fixture_image(self) -> str:
         return self.env.get("ONTOLOGY_FIXTURE_IMAGE", DEFAULT_FIXTURE_IMAGE)
@@ -416,7 +383,7 @@ def ontology_stack(host_http_server: int) -> Iterator[OntologyStack]:
         )
         try:
             stack.compose("--profile", "test", "up", "-d", "--no-build", timeout=240)
-            stack.isolate_protected_networks()
+            stack.verify_protected_networks()
             stack.wait_for_api()
 
             probe = stack.network_probe("api", [])

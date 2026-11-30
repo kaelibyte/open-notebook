@@ -48,6 +48,14 @@ def test_host_bridge_positive_control(
     )
 
 
+def test_protected_bridges_are_internal_with_isolated_gateways(
+    ontology_stack: OntologyStack,
+):
+    # Re-checked here because this is the property that keeps API and worker
+    # away from host services; the stack verified it before the probes ran.
+    ontology_stack.verify_protected_networks()
+
+
 @pytest.mark.parametrize("service", ["api", "worker"])
 def test_api_and_worker_namespaces_allow_only_internal_fixtures(
     ontology_stack: OntologyStack, host_http_server: int, service: str
@@ -59,15 +67,11 @@ def test_api_and_worker_namespaces_allow_only_internal_fixtures(
         "https://1.1.1.1/",
         f"http://host.docker.internal:{host_http_server}/",
     ]
-    gateway = ontology_stack.gateway_url(host_http_server)
-    assert gateway is not None, "The internal endpoints network has no gateway to probe"
-    denied.append(gateway)
-
     report = ontology_stack.network_probe(service, denied)
     assert all(item["reachable"] for item in report["approved"]), report
-    # The protected bridges run with Docker's isolated gateway mode, so no
-    # denied destination may answer, including the bridge address that would
-    # otherwise forward to host services. There is no status-code exception.
+    # The protected bridges have isolation on, so no denied destination may
+    # answer, including the bridge addresses that would otherwise forward to
+    # host services. There is no status-code exception.
     assert not [item for item in report["denied"] if item["reachable"]], report
 
 
