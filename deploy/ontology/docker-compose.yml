@@ -104,6 +104,8 @@ services:
     depends_on:
       surrealdb:
         condition: service_started
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks:
       - app
       - database
@@ -141,6 +143,8 @@ services:
     depends_on:
       surrealdb:
         condition: service_started
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks:
       - database
       - endpoints

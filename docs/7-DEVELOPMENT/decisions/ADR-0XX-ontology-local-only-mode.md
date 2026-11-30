@@ -27,7 +27,7 @@ Publication uses an operator-supplied, digest-pinned Open Ontologies executable 
 ## Consequences
 
 - The deployment must prepare local model, embedding and parser endpoints before activation; incomplete configuration fails closed with check IDs rather than falling back to hosted services.
-- Operator credentials and endpoint allowlists are operational responsibilities, documented in [Ontology mode](../5-CONFIGURATION/ontology.md).
+- Operator credentials and endpoint allowlists are operational responsibilities, documented in [Ontology mode](../../5-CONFIGURATION/ontology.md).
 - The verifier is a separate executable pinned per platform; v2.1.0 has no Linux aarch64 asset, so the protected worker must be Linux x86-64 or use a separately pinned build.
 - Placeholder mutation routes return `501` until their owning steps implement imports, review and publication. They already enforce the final authentication and readiness boundaries.
 - No ontology schema or audit table exists in this step. #18 and #21 persist the resolved operator identity and verifier evidence when they add those records.

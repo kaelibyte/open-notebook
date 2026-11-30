@@ -7,8 +7,9 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 from urllib.parse import urlsplit
@@ -21,6 +22,7 @@ _STATUS_TIMEOUT_SECONDS = 15
 _BATCH_TIMEOUT_SECONDS = 120
 _FAILED_RUN_LIMIT = 3
 _FAILED_RUN_BYTES = 32 * 1024 * 1024
+_FAILED_RUN_TTL_SECONDS = 24 * 60 * 60
 
 _SMOKE_TURTLE = """@prefix ex: <http://example.org/> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
@@ -46,6 +48,51 @@ class VerifierStatus:
     preflight_ok: bool
     version: str | None
     sha256: str | None
+
+
+@dataclass(frozen=True)
+class VerifierProvenance:
+    input_snapshot_ids: tuple[str, ...] = ()
+    input_export_digests: Mapping[str, str] = field(default_factory=dict)
+    shapes_version: str | None = None
+    mapping_version: str | None = None
+
+    def as_manifest(self) -> dict[str, Any]:
+        def text(value: str, label: str) -> str:
+            if (
+                not isinstance(value, str)
+                or not value.strip()
+                or value != value.strip()
+                or any(ord(character) < 32 for character in value)
+                or "/" in value
+                or "\\" in value
+            ):
+                raise ConfigurationError(f"Verifier provenance {label} is invalid")
+            return value
+
+        snapshots = [text(value, "snapshot ID") for value in self.input_snapshot_ids]
+        digests: dict[str, str] = {}
+        for name, digest in self.input_export_digests.items():
+            key = text(name, "export name")
+            if not isinstance(digest, str) or not re.fullmatch(
+                r"[0-9a-fA-F]{64}", digest
+            ):
+                raise ConfigurationError("Verifier provenance export digest is invalid")
+            digests[key] = digest.lower()
+        return {
+            "input_snapshot_ids": snapshots,
+            "input_export_digests": dict(sorted(digests.items())),
+            "shapes_version": (
+                text(self.shapes_version, "shapes version")
+                if self.shapes_version is not None
+                else None
+            ),
+            "mapping_version": (
+                text(self.mapping_version, "mapping version")
+                if self.mapping_version is not None
+                else None
+            ),
+        }
 
 
 @dataclass(frozen=True)
@@ -394,6 +441,7 @@ class VerifierRun:
     profile: str | None
     retain: bool = False
     closed: bool = False
+    provenance: VerifierProvenance = field(default_factory=VerifierProvenance)
 
     @property
     def path(self) -> Path:
@@ -488,23 +536,22 @@ def _parse_arguments(name: str, args: list[str]) -> list[str]:
         name, set()
     )
     positional: list[str] = []
-    normalized: list[str] = []
+    options: list[tuple[str, str | None]] = []
     index = 0
     while index < len(args):
         value = args[index]
         if value in boolean_flags:
-            normalized.append(value)
+            options.append((value, None))
             index += 1
         elif value in value_flags:
             if index + 1 >= len(args):
                 raise ConfigurationError(f"Verifier {name} flag {value} needs a value")
-            normalized.extend([value, args[index + 1]])
+            options.append((value, args[index + 1]))
             index += 2
         elif value.startswith("--"):
             raise ConfigurationError(f"Verifier {name} flag is not allowed: {value}")
         else:
             positional.append(value)
-            normalized.append(value)
             index += 1
 
     expected_positionals = {
@@ -517,35 +564,23 @@ def _parse_arguments(name: str, args: list[str]) -> list[str]:
     if expected_positionals is None or len(positional) != expected_positionals:
         raise ConfigurationError(f"Verifier {name} arguments are invalid")
 
-    result: list[str] = []
-    index = 0
-    while index < len(normalized):
-        value = normalized[index]
-        if value in boolean_flags:
-            result.append(value)
-            index += 1
+    result = [_relative_path(value) for value in positional]
+    for flag, flag_value in options:
+        if flag_value is None:
+            result.append(flag)
             continue
-        if value in value_flags:
-            flag_value = normalized[index + 1]
-            if value in {"--certificate", "--output"}:
-                flag_value = _relative_path(flag_value)
-            elif value in {"--format", "--to"}:
-                flag_value = _format(flag_value)
-            result.extend([value, flag_value])
-            index += 2
-            continue
-        result.append(_relative_path(value))
-        index += 1
+        if flag in {"--certificate", "--output"}:
+            flag_value = _relative_path(flag_value)
+        elif flag in {"--format", "--to"}:
+            flag_value = _format(flag_value)
+        result.extend([flag, flag_value])
 
-    if name == "reason":
-        if "--profile" in result:
-            profile = result[result.index("--profile") + 1]
-            if profile not in {"rdfs", "owl-rl", "owl-rl-ext", "owl-dl"}:
-                raise ConfigurationError("Verifier reasoning profile is not supported")
-            if profile == "owl-dl" and "--certificate" in result:
-                raise ConfigurationError(
-                    "Verifier owl-dl cannot emit a derivation certificate"
-                )
+    if name == "reason" and "--profile" in result:
+        profile = result[result.index("--profile") + 1]
+        if profile not in {"rdfs", "owl-rl", "owl-rl-ext", "owl-dl"}:
+            raise ConfigurationError("Verifier reasoning profile is not supported")
+        if profile == "owl-dl" and "--certificate" in result:
+            raise ConfigurationError("Verifier owl-dl cannot emit a derivation certificate")
     if name == "convert" and "--to" not in result:
         raise ConfigurationError("Verifier convert requires --to")
     return result
@@ -645,7 +680,11 @@ def _check_output_paths(run_dir: Path, commands: list[dict[str, Any]]) -> None:
             outputs.append(args[args.index("--certificate") + 1])
         elif name == "convert" and "--output" in args:
             outputs.append(args[args.index("--output") + 1])
+    seen: set[str] = set()
     for output in outputs:
+        if output in seen:
+            raise ConfigurationError("Verifier output path is declared more than once")
+        seen.add(output)
         path = _resolve_beneath(run_dir, output)
         if path.exists() or path.is_symlink():
             raise ConfigurationError("Verifier output path already exists")
@@ -664,19 +703,79 @@ def _run_profile(commands: list[dict[str, Any]]) -> str | None:
     return next(iter(profiles), None)
 
 
+def _directory_size(path: Path) -> int:
+    total = 0
+    for root, _, files in os.walk(path, followlinks=False):
+        for name in files:
+            try:
+                total += (Path(root) / name).lstat().st_size
+            except OSError:
+                continue
+    return total
+
+
+def _prune_failed_runs(root: Path) -> int:
+    try:
+        failed = [path for path in root.glob("failed-*") if path.is_dir()]
+        failed.sort(key=lambda path: (path.stat().st_mtime_ns, path.name), reverse=True)
+        retained_size = 0
+        removed = 0
+        now = time.time()
+        for index, path in enumerate(failed):
+            size = _directory_size(path)
+            expired = now - path.stat().st_mtime > _FAILED_RUN_TTL_SECONDS
+            if (
+                expired
+                or index >= _FAILED_RUN_LIMIT
+                or retained_size + size > _FAILED_RUN_BYTES
+            ):
+                shutil.rmtree(path)
+                removed += 1
+            else:
+                retained_size += size
+        return removed
+    except OSError as exc:
+        raise ConfigurationError("Verifier failed-run cleanup failed") from exc
+
+
+def cleanup_failed_runs(settings: OntologySettings | None = None) -> int:
+    """Prune expired and over-limit failed runs without touching live runs."""
+    return _prune_failed_runs(_scratch_root(_settings(settings)))
+
+
+def _finish_failed_run(run_dir: Path, root: Path, retain: bool) -> Path:
+    if not retain:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        return run_dir
+    failed_path = root / f"failed-{run_dir.name.removeprefix('run-')}"
+    run_dir.rename(failed_path)
+    _prune_failed_runs(root)
+    return failed_path
+
+
+def _fail_run(run: VerifierRun) -> None:
+    failed_path = _finish_failed_run(run.scratch_path, run.scratch_path.parent, True)
+    run.scratch_path = failed_path
+    run.closed = True
+
+
 def run_batch(
     commands: Iterable[VerifierCommand | Mapping[str, Any]],
     settings: OntologySettings | None = None,
     retain: bool = False,
     *,
     input_files: Mapping[str, str | bytes] | None = None,
+    provenance: VerifierProvenance | None = None,
 ) -> VerifierRun:
     settings = _settings(settings)
     normalized = _normalize_commands(commands)
     profile = _run_profile(normalized)
+    provenance = provenance or VerifierProvenance()
+    provenance.as_manifest()
     preflight = preflight_verifier(settings)
     binary = resolve_verifier(settings)
     root = _scratch_root(settings)
+    run_dir: Path | None = None
     try:
         run_dir = Path(tempfile.mkdtemp(prefix="run-", dir=root))
         run_dir.chmod(0o700)
@@ -685,14 +784,22 @@ def run_batch(
             _resolve_beneath(run_dir, relative)
         _check_output_paths(run_dir, normalized)
     except ConfigurationError:
+        if run_dir is not None:
+            _finish_failed_run(run_dir, root, retain)
         raise
     except OSError as exc:
+        if run_dir is not None:
+            _finish_failed_run(run_dir, root, retain)
         raise ConfigurationError(
             "Verifier run directory could not be prepared"
         ) from exc
 
-    process, records = _invoke_batch(binary, run_dir, normalized)
-    return VerifierRun(
+    try:
+        process, records = _invoke_batch(binary, run_dir, normalized)
+    except ConfigurationError:
+        _finish_failed_run(run_dir, root, retain)
+        raise
+    run = VerifierRun(
         scratch_path=run_dir,
         records=records,
         exit_code=process.returncode,
@@ -702,7 +809,11 @@ def run_batch(
         tool_sha256=preflight.sha256,
         profile=profile,
         retain=retain,
+        provenance=provenance,
     )
+    if run.exit_code != 0 and run.retain:
+        _fail_run(run)
+    return run
 
 
 def _artifact_source(run_dir: Path, relative: str) -> Path:
@@ -778,6 +889,7 @@ def retain_artifacts(
                 pass
             raise ConfigurationError("Verifier artifact could not be copied") from exc
         if target.stat().st_size != size or _sha256_file(target) != expected_digest:
+            target.unlink(missing_ok=True)
             raise ConfigurationError(
                 "Verifier artifact copy failed digest verification"
             )
@@ -793,5 +905,6 @@ def retain_artifacts(
         "tool_version": run.tool_version,
         "tool_sha256": run.tool_sha256,
         "profile": run.profile,
+        "provenance": run.provenance.as_manifest(),
         "artifacts": artifacts,
     }

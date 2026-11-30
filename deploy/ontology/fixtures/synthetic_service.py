@@ -2,9 +2,7 @@
 """Small standard-library HTTP fixture for protected deployment tests."""
 
 import argparse
-import hashlib
 import json
-import math
 import struct
 import threading
 import wave
@@ -28,12 +26,21 @@ def _record(request, body=b""):
 
 
 def _chat_response(payload):
-    content = (
-        '{"answer":"Synthetic local answer","citations":[],'
-        '"strategy":{"queries":["synthetic"]}}'
-    )
+    content = "Synthetic local answer"
     request_text = json.dumps(payload).lower()
-    if (
+    if "formulate your search queries" in request_text:
+        content = json.dumps(
+            {
+                "reasoning": "A single synthetic local search is sufficient.",
+                "searches": [
+                    {
+                        "term": "synthetic",
+                        "instructions": "Find the synthetic requirement.",
+                    }
+                ],
+            }
+        )
+    elif (
         "outline" in request_text
         or "transcript" in request_text
         or "podcast" in request_text
@@ -68,15 +75,13 @@ def _embedding_response(payload):
     if isinstance(inputs, str):
         inputs = [inputs]
     data = []
-    for index, value in enumerate(inputs):
-        digest = hashlib.sha256(str(value).encode()).digest()
-        vector = [(byte - 127.5) / 127.5 for byte in digest[:16]]
-        norm = math.sqrt(sum(item * item for item in vector)) or 1.0
+    vector = [0.25] * 16
+    for index, _value in enumerate(inputs):
         data.append(
             {
                 "object": "embedding",
                 "index": index,
-                "embedding": [item / norm for item in vector],
+                "embedding": vector,
             }
         )
     return {
@@ -122,11 +127,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        _record(self)
         if self.path in {"/__hits"}:
             with HITS_LOCK:
                 self._send(200, HITS)
-        elif self.path in {"/health", "/healthz", "/status", "/api/version"}:
+            return
+        _record(self)
+        if self.path in {"/health", "/healthz", "/status", "/api/version"}:
             self._send(200, {"status": "ok", "role": ROLE, "version": "synthetic"})
         elif self.path in {"/v1/models", "/api/tags"}:
             self._send(

@@ -70,6 +70,7 @@ if "batch" not in ARGS:
 payload = sys.stdin.read()
 record(payload)
 if (ROOT / "bad-output").exists():
+    Path("diagnostic.bin").write_bytes(b"x" * 128)
     print("not-json")
     raise SystemExit(0)
 commands = json.loads(payload)
@@ -489,11 +490,84 @@ def test_run_batch_timeout_and_malformed_output_retain_diagnostic_directory(
 
     with pytest.raises(ConfigurationError, match="timed out"):
         run_batch([{"command": "stats", "args": []}], settings, retain=True)
-    retained = list((tmp_path / "scratch").glob("run-*"))
+    retained = list((tmp_path / "scratch").glob("failed-*"))
     assert len(retained) == 1 and retained[0].is_dir()
 
     (binary.parent / "sleep").unlink()
     (binary.parent / "bad-output").touch()
     with pytest.raises(ConfigurationError, match="NDJSON"):
         run_batch([{"command": "stats", "args": []}], settings, retain=True)
-    assert len(list((tmp_path / "scratch").glob("run-*"))) == 2
+    assert len(list((tmp_path / "scratch").glob("failed-*"))) == 2
+
+
+def test_failed_run_cleanup_and_retention_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    binary = make_binary(tmp_path)
+    settings = make_settings(binary, tmp_path)
+    preflight_verifier(settings)
+    (binary.parent / "bad-output").touch()
+
+    with pytest.raises(ConfigurationError, match="NDJSON"):
+        run_batch([{"command": "stats", "args": []}], settings)
+    assert not list((tmp_path / "scratch").glob("run-*"))
+    assert not list((tmp_path / "scratch").glob("failed-*"))
+
+    monkeypatch.setattr(verifier_module, "_FAILED_RUN_LIMIT", 1)
+    for _ in range(2):
+        with pytest.raises(ConfigurationError, match="NDJSON"):
+            run_batch([{"command": "stats", "args": []}], settings, retain=True)
+    assert len(list((tmp_path / "scratch").glob("failed-*"))) == 1
+
+    monkeypatch.setattr(verifier_module, "_FAILED_RUN_BYTES", 1)
+    with pytest.raises(ConfigurationError, match="NDJSON"):
+        run_batch([{"command": "stats", "args": []}], settings, retain=True)
+    assert not list((tmp_path / "scratch").glob("failed-*"))
+
+
+def test_flag_first_commands_are_canonical_and_cannot_bypass_collision_checks(
+    tmp_path: Path,
+):
+    binary = make_binary(tmp_path)
+    settings = make_settings(binary, tmp_path)
+    commands = [
+        {"command": "load", "args": ["base.ttl"]},
+        {"command": "save", "args": ["--format", "ntriples", "closure.nt"]},
+        {"command": "plan", "args": ["--no-conservativity", "base.ttl"]},
+        {"command": "shacl", "args": ["--verified", "shapes.ttl"]},
+        {
+            "command": "convert",
+            "args": ["--to", "ntriples", "--output", "converted.nt", "base.ttl"],
+        },
+    ]
+
+    run = run_batch(
+        commands,
+        settings,
+        input_files={"base.ttl": "base", "shapes.ttl": "pass"},
+    )
+
+    assert run.exit_code == 0
+    assert run.records[1]["result"]["path"] == "closure.nt"
+    assert (run.scratch_path / "closure.nt").is_file()
+    assert (run.scratch_path / "converted.nt").is_file()
+    assert not (run.scratch_path / "--format").exists()
+    run.close()
+
+    before = len(calls(binary))
+    with pytest.raises(ConfigurationError, match="already exists"):
+        run_batch(
+            [{"command": "save", "args": ["--format", "turtle", "base.ttl"]}],
+            settings,
+            input_files={"base.ttl": "do not overwrite"},
+        )
+    assert len(calls(binary)) == before
+
+    with pytest.raises(ConfigurationError, match="more than once"):
+        run_batch(
+            [
+                {"command": "save", "args": ["same.ttl"]},
+                {"command": "save", "args": ["--format", "turtle", "same.ttl"]},
+            ],
+            settings,
+        )

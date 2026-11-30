@@ -128,6 +128,8 @@ From the repository root:
 
 ```bash
 uv run pytest tests/test_ontology_deployment_config.py -v
+ONTOLOGY_APP_IMAGE=open-notebook:ontology-pr \
+ONTOLOGY_INTEGRATION_REQUIRED=1 \
 uv run pytest -m integration \
   tests/integration/test_ontology_egress.py \
   tests/integration/test_ontology_runtime.py -v

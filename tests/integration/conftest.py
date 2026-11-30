@@ -21,9 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = ROOT / "deploy/ontology/docker-compose.yml"
 ENV_EXAMPLE = ROOT / "deploy/ontology/.env.example"
 CONTAINER_PROBE = ROOT / "scripts/ontology/container_probe.py"
-DEFAULT_VERIFIER = (
-    ROOT / "deploy/ontology/open-ontologies-x86_64-unknown-linux-gnu"
-)
+DEFAULT_VERIFIER = ROOT / "deploy/ontology/open-ontologies-x86_64-unknown-linux-gnu"
 DEFAULT_FIXTURE_IMAGE = (
     "docker.io/library/python@sha256:"
     "5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
@@ -31,7 +29,12 @@ DEFAULT_FIXTURE_IMAGE = (
 EXPECTED_VERIFIER_SHA256 = (
     "ead03c7148a66ea0fe01cbdaa289d47361c2a4d54619a60f805a72a2c57e81bb"
 )
-FIXTURE_PORTS = {"model": 11434, "embedding": 8080, "parser": 11235, "unapproved": 18080}
+FIXTURE_PORTS = {
+    "model": 11434,
+    "embedding": 8080,
+    "parser": 11235,
+    "unapproved": 18080,
+}
 
 
 def _required() -> bool:
@@ -51,7 +54,11 @@ def _free_port() -> int:
 
 
 def _run(
-    command: list[str], *, env: dict[str, str], timeout: int = 60, input_text: str | None = None
+    command: list[str],
+    *,
+    env: dict[str, str],
+    timeout: int = 60,
+    input_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         command,
@@ -131,7 +138,9 @@ class OntologyStack:
         ).stdout
 
     def down(self) -> None:
-        self.compose("down", "-v", "--remove-orphans", check=False, timeout=90)
+        self.compose(
+            "--profile", "test", "down", "-v", "--remove-orphans", check=False, timeout=90
+        )
 
     def network_probe(self, service: str, denied_urls: list[str]) -> dict:
         approved = [
@@ -205,11 +214,18 @@ def ontology_stack(host_http_server: int) -> Iterator[OntologyStack]:
     if shutil.which("docker") is None:
         _missing("Docker CLI is required for ontology integration tests")
     environment = os.environ.copy()
-    docker_info = _run(["docker", "info", "--format", "{{.ServerVersion}}"], env=environment)
+    docker_info = _run(
+        ["docker", "info", "--format", "{{.ServerVersion}}"], env=environment
+    )
     if docker_info.returncode:
         _missing("A reachable Docker daemon is required for ontology integration tests")
+    compose_version = _run(["docker", "compose", "version"], env=environment)
+    if compose_version.returncode:
+        _missing("Docker Compose v2 is required for ontology integration tests")
     if _required() and not environment.get("ONTOLOGY_APP_IMAGE"):
-        pytest.fail("Set ONTOLOGY_APP_IMAGE to the locally built PR image in required mode")
+        pytest.fail(
+            "Set ONTOLOGY_APP_IMAGE to the locally built PR image in required mode"
+        )
 
     verifier = Path(
         environment.get("ONTOLOGY_VERIFIER_HOST_PATH", str(DEFAULT_VERIFIER))
@@ -223,7 +239,12 @@ def ontology_stack(host_http_server: int) -> Iterator[OntologyStack]:
     with tempfile.TemporaryDirectory(prefix="ontology-integration-") as temporary:
         temporary_path = Path(temporary)
         secret_files = {}
-        for name in ("app_password", "encryption_key", "operator_token", "surreal_password"):
+        for name in (
+            "app_password",
+            "encryption_key",
+            "operator_token",
+            "surreal_password",
+        ):
             path = temporary_path / name
             path.write_text(secret_values.token_hex(32), encoding="utf-8")
             path.chmod(0o600)
@@ -261,14 +282,18 @@ def ontology_stack(host_http_server: int) -> Iterator[OntologyStack]:
             last_error = ""
             while time.monotonic() < deadline:
                 try:
-                    with urllib.request.urlopen(f"{stack.api_url}/health", timeout=3) as response:
+                    with urllib.request.urlopen(
+                        f"{stack.api_url}/health", timeout=3
+                    ) as response:
                         if response.status == 200:
                             break
                 except Exception as error:
                     last_error = str(error)
                     time.sleep(2)
             else:
-                raise AssertionError(f"API did not become healthy: {last_error}\n{stack.logs()}")
+                raise AssertionError(
+                    f"API did not become healthy: {last_error}\n{stack.logs()}"
+                )
 
             probe = stack.network_probe("api", [])
             unreachable = [item for item in probe["approved"] if not item["reachable"]]
