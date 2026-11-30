@@ -49,6 +49,11 @@ def _missing(message: str) -> None:
     pytest.skip(message)
 
 
+def _api_container_state(stack: "OntologyStack") -> str:
+    result = stack.compose("ps", "-a", "api", check=False, timeout=30)
+    return result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
+
+
 def _api_reachable_from_network(stack: "OntologyStack") -> bool:
     """Health-check the API from inside the stack when its host port is closed.
 
@@ -115,6 +120,25 @@ class OntologyStack:
     ui_url: str
     password: str
     operator_token: str
+
+    def wait_for_api(self, timeout: float = 240) -> None:
+        """Point api_url at whichever address serves this stack's API health."""
+        deadline = time.monotonic() + timeout
+        last_error = ""
+        while time.monotonic() < deadline:
+            for candidate in [self.api_url, self.published_loopback_url()]:
+                if candidate and self._health_ok(candidate):
+                    self.api_url = candidate
+                    return
+            # Some Docker daemons publish ports on a different host port or not
+            # at all. Reach the API inside the project network in that case.
+            if _api_reachable_from_network(self):
+                return
+            last_error = _api_container_state(self)
+            time.sleep(2)
+        raise AssertionError(
+            f"API did not become healthy ({last_error})\n{self.logs()}"
+        )
 
     def compose(
         self,
@@ -354,7 +378,6 @@ def ontology_stack(host_http_server: int) -> Iterator[OntologyStack]:
                 "ONTOLOGY_VERIFIER_HOST_PATH": str(verifier),
                 "ONTOLOGY_VERIFIER_SHA256": EXPECTED_VERIFIER_SHA256,
                 "ONTOLOGY_OPERATOR_ID": "integration-operator",
-                "ONTOLOGY_API_PORT": str(_free_port()),
                 "ONTOLOGY_UI_PORT": str(_free_port()),
                 "ONTOLOGY_FIXTURE_IMAGE": environment.get(
                     "ONTOLOGY_FIXTURE_IMAGE", DEFAULT_FIXTURE_IMAGE
@@ -362,6 +385,9 @@ def ontology_stack(host_http_server: int) -> Iterator[OntologyStack]:
             }
         )
         project = f"ontology-it-{os.getpid()}-{secret_values.token_hex(4)}"
+        # The daemon may publish the requested port under another host port, so
+        # ask the kernel for one it reports as free instead of binding a probe.
+        environment["ONTOLOGY_API_PORT"] = str(_free_port())
         stack = OntologyStack(
             project=project,
             env=environment,
@@ -373,34 +399,7 @@ def ontology_stack(host_http_server: int) -> Iterator[OntologyStack]:
         )
         try:
             stack.compose("--profile", "test", "up", "-d", "--no-build", timeout=240)
-            deadline = time.monotonic() + 240
-            last_error = ""
-            while time.monotonic() < deadline:
-                reachable = False
-                try:
-                    with urllib.request.urlopen(
-                        f"{stack.api_url}/health", timeout=3
-                    ) as response:
-                        reachable = response.status == 200
-                except Exception as error:
-                    last_error = str(error)
-                if reachable:
-                    break
-                # Some Docker daemons publish the API on a different host port,
-                # or none at all. Accept the daemon-reported address, then reach
-                # the API inside the project network, so the suite never depends
-                # on that publishing behavior.
-                loopback = stack.published_loopback_url()
-                if loopback and stack._health_ok(loopback):
-                    stack.api_url = loopback
-                    break
-                if _api_reachable_from_network(stack):
-                    break
-                time.sleep(2)
-            else:
-                raise AssertionError(
-                    f"API did not become healthy: {last_error}\n{stack.logs()}"
-                )
+            stack.wait_for_api()
 
             probe = stack.network_probe("api", [])
             unreachable = [item for item in probe["approved"] if not item["reachable"]]

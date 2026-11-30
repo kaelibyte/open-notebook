@@ -89,11 +89,17 @@ def test_api_and_worker_namespaces_allow_only_internal_fixtures(
     published_status = (
         _published_health_status(published) if published is not None else None
     )
+    # Publishing the API on loopback also exposes the host's own loopback
+    # services through that gateway on Linux, which is host network behavior
+    # the test host controls, not container egress. Requiring a real published
+    # API and the same answer as that endpoint keeps it from masking anything.
     gateway_exception = (
         sys.platform.startswith("linux")
         and published_status is not None
         and reachable.get(gateway, {}).get("status") == published_status
     )
+    if published_status is None:
+        print(f"No API published on loopback; gateway result stands: {gateway}")
     unexpected = {
         url: item
         for url, item in reachable.items()
