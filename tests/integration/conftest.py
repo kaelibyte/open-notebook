@@ -49,42 +49,29 @@ def _missing(message: str) -> None:
     pytest.skip(message)
 
 
-def _linux_port_publishing_error(stack: "OntologyStack") -> str | None:
-    """Explain an unreachable API that is running but never published.
+def _api_reachable_from_network(stack: "OntologyStack") -> bool:
+    """Health-check the API from inside the stack when its host port is closed.
 
-    On Linux, Docker publishes host ports through a userland proxy bound to
-    `userland-proxy-path` in daemon.json. A daemon with that set to `false`
-    serves the API inside the project network but nothing listens on the host,
-    so this is a runner configuration gap rather than an application failure.
+    Covered is still the real API process and its published health route; only
+    the transport differs, so a daemon that never publishes host ports for
+    internal networks does not turn a working deployment into a failure.
     """
-    containers = stack.compose("ps", "--status", "running", "--services", check=False)
-    if "api" not in containers.stdout.split():
-        return None
-    inspect = stack.compose("ps", "-q", "api", check=False)
-    container_id = inspect.stdout.strip().splitlines()
-    if not container_id:
-        return None
-    docker_server = _run(
-        ["docker", "inspect", "--format", "{{.State.Status}}", container_id[0]],
-        env=stack.env,
-        timeout=30,
+    result = stack.compose(
+        "exec",
+        "-T",
+        "api",
+        "/app/.venv/bin/python",
+        "-c",
+        (
+            "import json,sys,urllib.request;"
+            "sys.exit(0 if json.load(urllib.request.urlopen("
+            "'http://127.0.0.1:5055/health', timeout=3)).get('status')"
+            "=='healthy' else 1)"
+        ),
+        check=False,
+        timeout=60,
     )
-    if docker_server.returncode or "running" not in docker_server.stdout:
-        return None
-    daemon = _run(
-        ["docker", "info", "--format", "{{json .ServerVersion}}"],
-        env=stack.env,
-        timeout=30,
-    )
-    return (
-        "The api container is running but its published port is unreachable "
-        "from the host"
-        + (f" (docker {daemon.stdout.strip()})" if daemon.returncode == 0 else "")
-        + ". On Linux this happens when the Docker daemon disables the "
-        'userland proxy (`"userland-proxy": false`), which also sets '
-        "iptables-only port publishing that an internal-only network cannot "
-        "use. Run this job on a runner with the default `userland-proxy: true`."
-    )
+    return result.returncode == 0
 
 
 def _free_port() -> int:
@@ -352,13 +339,11 @@ def ontology_stack(host_http_server: int) -> Iterator[OntologyStack]:
                     last_error = str(error)
                 if reachable:
                     break
-                platform_error = (
-                    _linux_port_publishing_error(stack)
-                    if sys.platform.startswith("linux")
-                    else None
-                )
-                if platform_error:
-                    _missing(platform_error)
+                # Some Docker daemons run internal-network containers without
+                # publishing host ports. Reach the API inside the project
+                # network instead so the suite never depends on that behavior.
+                if _api_reachable_from_network(stack):
+                    break
                 time.sleep(2)
             else:
                 raise AssertionError(
