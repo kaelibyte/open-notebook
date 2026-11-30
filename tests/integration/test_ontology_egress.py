@@ -1,5 +1,7 @@
 import json
 import sys
+import urllib.error
+import urllib.request
 
 import pytest
 
@@ -49,6 +51,17 @@ def test_host_bridge_positive_control(
     )
 
 
+def _published_health_status(url: str) -> int | None:
+    """HTTP status of the API health route at the daemon-published address."""
+    try:
+        with urllib.request.urlopen(f"{url}/health", timeout=3) as response:
+            return int(response.status)
+    except urllib.error.HTTPError as error:
+        return int(error.code)
+    except Exception:
+        return None
+
+
 @pytest.mark.parametrize("service", ["api", "worker"])
 def test_api_and_worker_namespaces_allow_only_internal_fixtures(
     ontology_stack: OntologyStack, host_http_server: int, service: str
@@ -70,11 +83,16 @@ def test_api_and_worker_namespaces_allow_only_internal_fixtures(
     # A Linux bridge with route_localnet lets the network gateway proxy a port
     # published on the host loopback. That is host port publishing, not the
     # container reaching another network, so it is only accepted when the
-    # daemon really publishes the API on the host and the gateway answers as it.
+    # daemon really publishes the API on loopback and the gateway answers
+    # exactly as that published endpoint does.
+    published = ontology_stack.published_loopback_url()
+    published_status = (
+        _published_health_status(published) if published is not None else None
+    )
     gateway_exception = (
         sys.platform.startswith("linux")
-        and ontology_stack.api_published_on_loopback()
-        and reachable.get(gateway, {}).get("status") == 200
+        and published_status is not None
+        and reachable.get(gateway, {}).get("status") == published_status
     )
     unexpected = {
         url: item

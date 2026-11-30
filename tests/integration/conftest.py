@@ -87,16 +87,23 @@ def _run(
     timeout: int = 60,
     input_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        command,
-        cwd=ROOT,
-        env=env,
-        input=input_text,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
+    try:
+        return subprocess.run(
+            command,
+            cwd=ROOT,
+            env=env,
+            input=input_text,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        # A bound is a result, not a crash: probes treat a timeout as
+        # unreachable and compose callers report the failure themselves.
+        return subprocess.CompletedProcess(
+            command, 124, stdout="", stderr=f"timed out after {error.timeout}s"
+        )
 
 
 @dataclass
@@ -223,23 +230,45 @@ class OntologyStack:
                 return f"http://{config['Gateway']}:{port}/"
         return None
 
-    def api_published_on_loopback(self) -> bool:
-        """Whether the daemon actually published the API on the host loopback."""
+    def api_health_served(self) -> bool:
+        """Whether any published entry point answers as this stack's API."""
+        return any(self._health_ok(url) for url in self.api_candidates())
+
+    def api_candidates(self) -> list[str]:
+        urls = [self.api_url]
+        loopback = self.published_loopback_url()
+        if loopback:
+            urls.append(loopback)
+        return urls
+
+    def published_loopback_url(self) -> str | None:
+        """Loopback address the daemon actually published the API on, if any."""
         result = self.compose("ps", "-q", "api", check=False)
         container_id = result.stdout.strip().splitlines()
         if not container_id:
-            return False
+            return None
         published = _run(
-            [
-                "docker",
-                "port",
-                container_id[0],
-                "5055/tcp",
-            ],
+            ["docker", "port", container_id[0], "5055/tcp"],
             env=self.env,
             timeout=30,
         )
-        return published.returncode == 0 and "127.0.0.1:" in published.stdout
+        if published.returncode:
+            return None
+        for line in published.stdout.strip().splitlines():
+            address = line.rsplit(":", 1)[0]
+            port = line.rsplit(":", 1)[-1]
+            if address.startswith(("127.0.0.1", "0.0.0.0", "[::]")):
+                host = "127.0.0.1" if address != "[::]" else "[::1]"
+                return f"http://{host}:{port}"
+        return None
+
+    @staticmethod
+    def _health_ok(url: str) -> bool:
+        try:
+            with urllib.request.urlopen(f"{url}/health", timeout=3) as response:
+                return response.status == 200
+        except Exception:
+            return False
 
     def fixture_image(self) -> str:
         return self.env.get("ONTOLOGY_FIXTURE_IMAGE", DEFAULT_FIXTURE_IMAGE)
@@ -357,9 +386,14 @@ def ontology_stack(host_http_server: int) -> Iterator[OntologyStack]:
                     last_error = str(error)
                 if reachable:
                     break
-                # Some Docker daemons run internal-network containers without
-                # publishing host ports. Reach the API inside the project
-                # network instead so the suite never depends on that behavior.
+                # Some Docker daemons publish the API on a different host port,
+                # or none at all. Accept the daemon-reported address, then reach
+                # the API inside the project network, so the suite never depends
+                # on that publishing behavior.
+                loopback = stack.published_loopback_url()
+                if loopback and stack._health_ok(loopback):
+                    stack.api_url = loopback
+                    break
                 if _api_reachable_from_network(stack):
                     break
                 time.sleep(2)
