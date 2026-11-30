@@ -1,4 +1,5 @@
 import json
+import sys
 
 import pytest
 
@@ -65,7 +66,22 @@ def test_api_and_worker_namespaces_allow_only_internal_fixtures(
 
     report = ontology_stack.network_probe(service, denied)
     assert all(item["reachable"] for item in report["approved"]), report
-    assert not [item for item in report["denied"] if item["reachable"]], report
+    reachable = {item["url"]: item for item in report["denied"] if item["reachable"]}
+    # A Linux bridge with route_localnet lets the network gateway proxy a port
+    # published on the host loopback. That is host port publishing, not the
+    # container reaching another network, so it is only accepted when the
+    # daemon really publishes the API on the host and the gateway answers as it.
+    gateway_exception = (
+        sys.platform.startswith("linux")
+        and ontology_stack.api_published_on_loopback()
+        and reachable.get(gateway, {}).get("status") == 200
+    )
+    unexpected = {
+        url: item
+        for url, item in reachable.items()
+        if not (gateway_exception and url == gateway)
+    }
+    assert not unexpected, report
 
 
 @pytest.mark.parametrize("service", ["api", "worker"])

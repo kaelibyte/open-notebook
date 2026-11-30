@@ -223,6 +223,24 @@ class OntologyStack:
                 return f"http://{config['Gateway']}:{port}/"
         return None
 
+    def api_published_on_loopback(self) -> bool:
+        """Whether the daemon actually published the API on the host loopback."""
+        result = self.compose("ps", "-q", "api", check=False)
+        container_id = result.stdout.strip().splitlines()
+        if not container_id:
+            return False
+        published = _run(
+            [
+                "docker",
+                "port",
+                container_id[0],
+                "5055/tcp",
+            ],
+            env=self.env,
+            timeout=30,
+        )
+        return published.returncode == 0 and "127.0.0.1:" in published.stdout
+
     def fixture_image(self) -> str:
         return self.env.get("ONTOLOGY_FIXTURE_IMAGE", DEFAULT_FIXTURE_IMAGE)
 
