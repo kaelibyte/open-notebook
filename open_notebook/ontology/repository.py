@@ -896,11 +896,14 @@ async def read_snapshot_items(
     corpus_id = _as_id(archive["corpus"])
     scope = await resolve_scope(corpus_id, notebook_ids, include_bindings=False)
 
-    items = await _read_table(
-        "ontology_snapshot_item",
-        {"snapshot": _bind_id(_as_id(snapshot_id))},
-        where="snapshot = $snapshot",
-    )
+    # Item rows are read one at a time and filtered here: this build does
+    # not evaluate a record-typed filter reliably.
+    items: list[dict[str, Any]] = []
+    for item_id in await _read_ids("ontology_snapshot_item"):
+        item = await _read_one("ontology_snapshot_item", _ident(item_id))
+        if item is None or _as_id(item.get("snapshot")) != _as_id(snapshot_id):
+            continue
+        items.append(item)
     grouped: dict[str, list[str]] = {}
     for item in items:
         grouped.setdefault(str(item.get("table_name")), []).append(
@@ -1484,10 +1487,23 @@ async def publish_snapshot(
             f"AND status = 'published' AND id != {snapshot_literal};",
         ]
     )
+    # The pointer is re-checked inside the writing transaction: the checks
+    # above run in Python, so two publishers that read the same corpus must
+    # still be serialised on the active pointer.
+    pointer_condition = (
+        "IF NOT ($live_corpus.active_snapshot_id = $previous_key) "
+        f"{{ THROW '{CONFLICT_MARKER}-compare_and_set'; }};"
+        if previous is not None
+        else "IF NOT ($live_corpus.active_snapshot_id = NONE) "
+        f"{{ THROW '{CONFLICT_MARKER}-compare_and_set'; }};"
+    )
     variables["guard_scope"] = scope
     variables["guard_scope_sha256"] = sha256_text(canonical_json(scope))
     variables["guard_count"] = expected_item_count
-    committed, detail, _ = await _transaction(body, variables)
+    guarded = _pointer_guard(parsed_corpus, pointer_condition) + body
+    committed, detail, _ = await _transaction(
+        "BEGIN TRANSACTION; " + guarded + " COMMIT TRANSACTION;", variables
+    )
     if not committed:
         reason = _conflict_detail(detail) or detail
         kind = _conflict_kind(reason)
@@ -1508,6 +1524,16 @@ async def publish_snapshot(
         previous_snapshot_id=_as_id(parent) if parent else None,
         staged_item_count=int(snapshot.get("staged_item_count") or 0),
         binding_generation=int(snapshot.get("binding_generation") or 0),
+    )
+
+
+def _pointer_guard(corpus_id: str, condition: str) -> str:
+    """Read the corpus pointer and throw on ``condition`` before any write."""
+    table, identifier = _split_id(corpus_id)
+    return (
+        "LET $live_corpus = (SELECT active_snapshot_id FROM ONLY "
+        f"type::thing({canonical_json(table)}, {canonical_json(identifier)})); "
+        f"{condition} "
     )
 
 
