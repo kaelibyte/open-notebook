@@ -49,8 +49,15 @@ containers behind `127.0.0.1` port mappings when every network is
 `internal: true`. The production file above stays strict (only internal
 networks); the integration suite therefore uses a separate, test-only
 Compose file that adds a loopback-only ingress proxy to the same internal
-networks and publishes no application port. Treat Compose loopback
-publishing as verified on Linux CI, not on Docker Desktop.
+networks and publishes no application port.
+
+The production file's own loopback publishing is therefore unverified on
+Docker Desktop. It is also unverified on the current CI image, whose Docker
+daemon serves containers on internal-only networks but publishes no host port
+for them. The integration job reports that runner gap instead of failing as an
+application error. To use this deployment, confirm on your own host that
+`curl http://127.0.0.1:5055/health` answers from outside the containers before
+relying on it.
 
 The stable `1.15.1` and `v1-latest` Docker Hub app manifests exposed only Linux
 ARM64 when checked. The protected worker needs Linux AMD64 because Open
