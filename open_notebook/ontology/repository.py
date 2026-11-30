@@ -35,7 +35,11 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from surrealdb import RecordID  # type: ignore
 
-from open_notebook.database.repository import db_connection, ensure_record_id
+from open_notebook.database.repository import (
+    db_connection,
+    ensure_record_id,
+    repo_query,
+)
 from open_notebook.exceptions import (
     DatabaseOperationError,
     InvalidInputError,
@@ -366,7 +370,7 @@ async def _snapshot_state(snapshot_id: str) -> dict[str, Any] | None:
     """Read the fields a guarded write depends on, in one plain statement."""
     return await _first(
         "SELECT status, corpus, notebook_keys, scope_sha256, "
-        "staged_item_count FROM ONLY type::thing($table, $ident);",
+        "staged_item_count, item_keys FROM ONLY type::thing($table, $ident);",
         {
             "table": _split_id(snapshot_id)[0],
             "ident": _split_id(snapshot_id)[1],
@@ -406,11 +410,13 @@ def _snapshot_is_staged(
     return True
 
 
-#: Merged into a snapshot after a batch commits. Counted from the snapshot's
-#: own item rows, so a replayed batch keeps the count unchanged.
+#: Counted from the snapshot's own item rows after a batch commits, so a
+#: replay keeps the count and an import split across batches sums them all.
 _STAGE_COUNTERS = (
-    "UPDATE {target} SET staged_item_count = {count}, "
-    "batch_count = (batch_count OR 0) + 1;"
+    "UPDATE ontology_snapshot SET staged_item_count = (SELECT VALUE count FROM "
+    "(SELECT count() AS count FROM ontology_snapshot_item WHERE snapshot = "
+    "{target} GROUP ALL))[0] OR 0, batch_count = (batch_count OR 0) + 1 "
+    "WHERE id = {target};"
 )
 
 
@@ -513,12 +519,11 @@ async def _read_values(table: str, field: str) -> list[Any]:
 async def _read_ids(table: str) -> list[str]:
     """Record ids of every row in ``table``.
 
-    The rows are read directly from the connection: the shared read helper
-    reinterprets a record projection as a record field, which drops rows.
-    ``SELECT VALUE`` is avoided too, because it flattens a returned target.
+    The rows are read through ``repo_query``: the shared ``_read`` helper
+    reinterprets a record projection as a record field, which drops rows, and
+    ``SELECT VALUE`` is avoided too because it flattens a returned target.
     """
-    async with db_connection() as connection:
-        rows = await connection.query(f"SELECT id FROM {table};", {})
+    rows = await repo_query(f"SELECT id FROM {table};")
     ids: list[str] = []
     for row in rows if isinstance(rows, list) else [rows]:
         if not isinstance(row, dict) or row.get("id") is None:
@@ -751,6 +756,45 @@ async def _read_table(
     )
 
 
+async def _source_of_table(table: str) -> str | None:
+    """The column that leads from ``table`` to its source, if any."""
+    links = TABLE_LINKS.get(table, {})
+    for column in ("source", "segment", "passage", "revision"):
+        if column in links:
+            return column
+    return None
+
+
+async def _row_source(
+    table: str, row: Mapping[str, Any], cache: dict[str, str | None]
+) -> str | None:
+    """Resolve a row's source by following its own links.
+
+    Only some tables carry a ``source`` column; evidence and revisions reach
+    their source through a segment, a passage or a revision. Following the
+    link is what stops a row from another source's notebook leaking into the
+    scope. Resolution is cached per record key.
+    """
+    column = _source_of_table(table)
+    if column is None:
+        return None
+    direct = row.get("source")
+    if direct is not None:
+        return _as_id(direct)
+    target = row.get(str(column))
+    target_id = _as_id(target) if target is not None else ""
+    if not target_id:
+        return None
+    if target_id in cache:
+        return cache[target_id]
+    linked = await _read_one(*_split_id(target_id))
+    source: str | None = None
+    if linked is not None:
+        source = await _row_source(_split_id(target_id)[0], linked, cache)
+    cache[target_id] = source
+    return source
+
+
 async def _rows_in_scope(
     table: str, scope: ScopeResolution, *, corpus_scoped: bool = False
 ) -> list[dict[str, Any]]:
@@ -763,26 +807,24 @@ async def _rows_in_scope(
         "sources": [_bind_id(item) for item in scope.sources if item],
         "assets": [_bind_id(item) for item in scope.assets if item],
     }
-    # Read scoped rows without an embedded subquery: this build does not
-    # reliably evaluate those.
+    # Every table is read by its corpus: a corpus-wide record may never leak
+    # into another corpus's scope, even when the caller passes the wrong key.
+    rows = await _read_table(table, variables, where="corpus = $corpus")
     if corpus_scoped:
-        return await _read_table(table, variables, where="corpus = $corpus")
-    private_where = "$corpus_key IN $corpus_keys"
-    if table == "ontology_assertion":
-        private_where = "corpus = $corpus"
-    rows = await _read_table(table, variables, where=private_where)
+        return rows
     if not scope.sources:
-        # Every scoped row links a source; an empty scope reaches nothing.
+        # Every scoped row resolves to a source; an empty scope reaches none.
         return []
     allowed_sources = set(scope.sources)
     allowed_assets = set(scope.assets)
+    cache: dict[str, str | None] = {}
     filtered: list[dict[str, Any]] = []
     for row in rows:
-        source = row.get("source")
         asset = row.get("asset")
-        if source is not None and _as_id(source) not in allowed_sources:
-            continue
         if asset is not None and _as_id(asset) not in allowed_assets:
+            continue
+        source = await _row_source(table, row, cache)
+        if source is not None and source not in allowed_sources:
             continue
         filtered.append(row)
     return filtered
@@ -985,6 +1027,31 @@ def _link_literal(table: str, identifier: str) -> str:
     return f"type::thing({canonical_json(table)}, {canonical_json(identifier)})"
 
 
+def _rewrite_links(
+    record: Mapping[str, Any], content_keys: Mapping[str, str | None]
+) -> dict[str, Any]:
+    """Point every link in ``record`` at its target's content key."""
+    rewritten = dict(record)
+    for name, value in record.items():
+        for link in _link_values(value):
+            target = content_keys.get(link)
+            if target:
+                rewritten[name] = _replace_link(value, link, target)
+    return rewritten
+
+
+def _link_values(value: Any) -> list[str]:
+    if isinstance(value, (list, tuple)):
+        return [item for item in value if isinstance(item, str)]
+    return [value] if isinstance(value, str) else []
+
+
+def _replace_link(value: Any, old: str, new: str) -> Any:
+    if isinstance(value, (list, tuple)):
+        return [new if item == old else item for item in value]
+    return new
+
+
 def _write_statement(table: str, record: Mapping[str, Any], index: int) -> str:
     """SurrealQL that upserts one staged record.
 
@@ -1184,6 +1251,22 @@ async def stage_batch(
     )
     if len(prepared) > MAX_BATCH_ITEMS:
         raise InvalidInputError(f"A batch may hold at most {MAX_BATCH_ITEMS} items")
+    # Every record is addressed by its own content, so a changed record
+    # becomes a new record and an earlier snapshot keeps exactly the copy it
+    # published. A record staged under an explicit stable key is addressed the
+    # same way. Links between records are rewritten to the same content keys.
+    content_keys: dict[str, str | None] = {
+        item.resolved_key(): item.content_key() for item in prepared
+    }
+    keyed: list[StagedItem] = []
+    for item in prepared:
+        content_key = content_keys.get(item.resolved_key())
+        keyed.append(item.keyed_by_content(content_key) if content_key else item)
+    rewritten = [_rewrite_links(item.record, content_keys) for item in keyed]
+    prepared = [
+        StagedItem(item.table, record, key=item.key) if record != item.record else item
+        for item, record in zip(keyed, rewritten)
+    ]
     normalised = [item.normalised() for item in prepared]
     for record in normalised:
         if record["corpus"] != parsed_corpus:
@@ -1288,11 +1371,7 @@ async def stage_batch(
             "binding_generation: 0 };"
         )
     # The counters are their own statement after every item write.
-    statements.append(
-        _STAGE_COUNTERS.format(
-            target=_literal_id(resolved_snapshot), count=len(item_keys)
-        )
-    )
+    statements.append(_STAGE_COUNTERS.format(target=_literal_id(resolved_snapshot)))
     body = " ".join(statements)
     state = await _snapshot_state(resolved_snapshot)
     if not _snapshot_is_staged(
@@ -1490,6 +1569,10 @@ async def publish_snapshot(
     # The pointer is re-checked inside the writing transaction: the checks
     # above run in Python, so two publishers that read the same corpus must
     # still be serialised on the active pointer.
+    generation_step = (
+        "IF NOT ($live_corpus.binding_generation = $expected_generation) "
+        f"{{ THROW '{CONFLICT_MARKER}-generation'; }};"
+    )
     pointer_condition = (
         "IF NOT ($live_corpus.active_snapshot_id = $previous_key) "
         f"{{ THROW '{CONFLICT_MARKER}-compare_and_set'; }};"
@@ -1500,7 +1583,11 @@ async def publish_snapshot(
     variables["guard_scope"] = scope
     variables["guard_scope_sha256"] = sha256_text(canonical_json(scope))
     variables["guard_count"] = expected_item_count
-    guarded = _pointer_guard(parsed_corpus, pointer_condition) + body
+    # A source invalidation that commits after the reads above advances the
+    # binding generation without moving the pointer, so it is re-checked here
+    # too: publishing rows that cited a source deleted meanwhile is exactly
+    # what the generation exists to prevent.
+    guarded = _pointer_guard(parsed_corpus, generation_step + pointer_condition) + body
     committed, detail, _ = await _transaction(
         "BEGIN TRANSACTION; " + guarded + " COMMIT TRANSACTION;", variables
     )
@@ -1527,11 +1614,23 @@ async def publish_snapshot(
     )
 
 
+def _staged_guard(snapshot_id: str) -> str:
+    """Refuse to write rows into a snapshot that is no longer staged."""
+    table, identifier = _split_id(snapshot_id)
+    return (
+        "LET $live_snapshot = (SELECT status FROM ONLY "
+        f"type::thing({canonical_json(table)}, {canonical_json(identifier)})); "
+        "IF NOT ($live_snapshot.status = 'staged') "
+        f"{{ THROW '{CONFLICT_MARKER}-staged'; }}; "
+    )
+
+
 def _pointer_guard(corpus_id: str, condition: str) -> str:
     """Read the corpus pointer and throw on ``condition`` before any write."""
     table, identifier = _split_id(corpus_id)
     return (
-        "LET $live_corpus = (SELECT active_snapshot_id FROM ONLY "
+        "LET $live_corpus = (SELECT active_snapshot_id, binding_generation "
+        "FROM ONLY "
         f"type::thing({canonical_json(table)}, {canonical_json(identifier)})); "
         f"{condition} "
     )
@@ -1565,30 +1664,33 @@ async def _mark_failed(snapshot_id: str, reason: str, expected_item_count: int) 
 async def bump_binding_generation(corpus_id: str) -> int:
     """Advance the binding generation so in-flight publishes lose the CAS."""
     parsed = parse_corpus_id(corpus_id)
-    committed, detail, returned = await _transaction(
+    current = await get_binding_generation(parsed)
+    committed, detail, _ = await _transaction(
         "BEGIN TRANSACTION; "
         f"UPDATE {_literal_id(parsed)} "
-        "SET binding_generation = binding_generation + 1 "
-        "RETURN AFTER.binding_generation; "
+        "SET binding_generation = binding_generation + 1; "
         "COMMIT TRANSACTION;",
         {},
     )
     if not committed:
         raise DatabaseOperationError(f"Could not advance binding generation: {detail}")
-    if isinstance(returned, dict):
-        return int(returned.get("binding_generation") or 0)
-    return await get_binding_generation(parsed)
+    return current + 1
 
 
 async def _bound_corpora(source_id: str) -> list[str]:
-    # Filtered in Python: a multi-term filter is not reliable on this build.
-    rows = await _execute("SELECT * FROM ontology_source_binding;", {}) or []
+    """Corpora with an active binding to ``source_id``.
+
+    Read through ``repo_query`` and filtered in Python: a multi-term filter
+    is not reliable on this build, and ``Source.delete`` must reach the same
+    database seam every other caller uses.
+    """
+    rows = await repo_query("SELECT * FROM ontology_source_binding;")
     if isinstance(rows, dict):
         rows = [rows]
     return sorted(
         {
             _as_id(row.get("corpus"))
-            for row in rows
+            for row in rows or []
             if isinstance(row, dict)
             and row.get("status") == "active"
             and _as_id(row.get("source")) == source_id

@@ -186,9 +186,17 @@ def _assertion_predicate(record: Mapping[str, Any]) -> str:
 
 
 def _assertion_object(record: Mapping[str, Any]) -> str:
+    """The assertion's object: a literal first, then an IRI, then a link."""
     literal = _literal(record.get("object_literal"))
     if literal is not None:
         return literal
+    object_iri = record.get("object_iri")
+    if isinstance(object_iri, str) and object_iri.strip():
+        return (
+            f"<{object_iri.strip()}>"
+            if object_iri.strip().startswith(("http://", "https://", "urn:"))
+            else f"<{RACN}entity/{_safe(object_iri.strip())}>"
+        )
     linked = record.get("object_assertion") or record.get("object")
     if linked:
         return _iri(str(linked))

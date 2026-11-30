@@ -310,3 +310,108 @@ def test_deterministic_keys_are_stable_for_replay() -> None:
     assert key.startswith("ontology_assertion:")
     assert "-" not in key
     assert digest("x") == digest("x")
+
+
+# --------------------------------------------------------------------------
+# Record immutability, scope and batch counting
+
+
+def test_changed_record_lands_in_a_new_snapshot_copy() -> None:
+    """A later snapshot must not rewrite the records an earlier one published."""
+    seed = _seed()
+    first = _stage(seed)
+    _publish(seed, first["snapshot_id"])
+    before = dbsupport.run(
+        repo.read_snapshot_items(first["snapshot_id"], [seed["notebook_a"]])
+    )
+
+    second = _stage(
+        seed, statement="Hose shall withstand 175 degrees", parent=first["snapshot_id"]
+    )
+    after = dbsupport.run(
+        repo.read_snapshot_items(first["snapshot_id"], [seed["notebook_a"]])
+    )
+    candidate = dbsupport.run(
+        repo.read_snapshot_items(second["snapshot_id"], [seed["notebook_a"]])
+    )
+
+    # The published snapshot reads back exactly what it read back before.
+    assert before == after
+    assert second["snapshot_id"] != first["snapshot_id"]
+    statements = {
+        row.get("key"): row.get("object_literal")
+        for row in candidate["ontology_assertion"]
+    }
+    assert "Hose shall withstand 175 degrees" in statements.values()
+
+
+def test_scope_excludes_another_corpus_with_the_same_notebook() -> None:
+    seed = _seed()
+    _stage(seed)
+    other = "ontology_corpus:othercorpus"
+    dbsupport.run(repo.create_corpus("Other", corpus_key=other))
+    other_items = build_corpus_items(
+        other, source=seed["source_a"], statement="Other corpus requirement"
+    )
+    dbsupport.run(
+        repo.stage_batch(
+            other,
+            [seed["notebook_a"]],
+            other_items,
+            expected_item_count=len(other_items),
+        )
+    )
+
+    ours = dbsupport.run(repo.list_assertions(CORPUS, [seed["notebook_a"]]))
+    theirs = dbsupport.run(repo.list_assertions(other, [seed["notebook_a"]]))
+    assert len(ours) == 1
+    assert len(theirs) == 1
+    assert {row["key"] for row in ours}.isdisjoint({row["key"] for row in theirs})
+
+
+def test_evidence_membership_follows_its_source_links() -> None:
+    """Evidence has no source column; it must still resolve to its source."""
+    seed = _seed()
+    _stage(seed)
+    dbsupport.add_source_to_notebook(seed["source_a"], seed["notebook_b"])
+
+    assert len(dbsupport.run(repo.list_evidence(CORPUS, [seed["notebook_a"]]))) == 1
+    dbsupport.unlink_source(seed["source_a"], seed["notebook_a"])
+    assert dbsupport.run(repo.list_evidence(CORPUS, [seed["notebook_a"]])) == []
+
+
+def test_staged_counter_sums_every_batch() -> None:
+    seed = _seed()
+    first = _stage(seed)
+    # A different statement keeps the assertion and revision distinct from
+    # the first batch; the asset and binding are shared by design.
+    second_items = build_corpus_items(
+        CORPUS, source=seed["source_a"], statement="Hose shall withstand 175 degrees"
+    )
+    second = dbsupport.run(
+        repo.stage_batch(
+            CORPUS,
+            [seed["notebook_a"]],
+            second_items,
+            snapshot_id=first["snapshot_id"],
+            batch_index=2,
+        )
+    )
+    # Every distinct record of both batches is counted, not only the last one:
+    # the asset and the binding are shared, so three records are new.
+    total = _count("ontology_snapshot_item")
+    assert total > len(second_items)
+    assert second["staged_item_count"] == total
+
+
+def test_publish_is_rejected_after_a_binding_invalidation() -> None:
+    """The generation is re-checked inside the publishing transaction."""
+    seed = _seed()
+    staged = _stage(seed)
+    dbsupport.add_source_to_notebook(seed["source_a"], seed["notebook_b"])
+    dbsupport.run(repo.bump_binding_generation(CORPUS))
+
+    with pytest.raises(repo.PublishConflict) as conflict:
+        _publish(seed, staged["snapshot_id"], expected_binding_generation=0)
+    assert conflict.value.kind == "generation"
+    assert dbsupport.run(repo.get_active_snapshot_id(CORPUS)) is None

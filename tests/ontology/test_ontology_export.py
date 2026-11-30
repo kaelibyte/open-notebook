@@ -31,6 +31,8 @@ pytestmark = pytest.mark.usefixtures("surreal")
 
 CORPUS = "ontology_corpus:exporttest"
 
+#: The Cypher-style field predicates share their last segment with linked
+#: fields, so an IRI may end in a declared ``field/…`` path.
 _IRI = re.compile(r"<[^<>\s]+>")
 _PNAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*:[A-Za-z0-9_./%-]+")
 _LITERAL = re.compile(r'"(?:[^"\\]|\\.)*"(?:\^\^[A-Za-z][A-Za-z0-9_-]*:[A-Za-z0-9_]+)?')
@@ -86,6 +88,10 @@ def _check_statement(statement: str) -> None:
     tokens = _tokens(statement)
     assert len(tokens) >= 3, statement
     subject, predicate, objects = tokens[0], tokens[1], tokens[2:]
+    # An IRI predicate is valid Turtle too (``<urn:racn:field/x>``).
+    assert _IRI.fullmatch(subject) or _PNAME.fullmatch(subject) or "<" not in subject, (
+        statement
+    )
     assert _IRI.fullmatch(subject) or _PNAME.fullmatch(subject), statement
     assert (
         predicate == "a" or _PNAME.fullmatch(predicate) or _IRI.fullmatch(predicate)

@@ -194,6 +194,18 @@ class StagedItem:
     def key_field(self) -> str:
         return KEY_FIELDS[self.table]
 
+    def content_key(self) -> str | None:
+        """The key derived from this record's own content.
+
+        It changes whenever any field changes, which is what lets a new
+        snapshot keep its own copy of a record instead of rewriting the copy
+        an earlier snapshot already published.
+        """
+        if self.key:
+            return None
+        parts = [self.record.get("corpus"), canonical_json(self.record)]
+        return make_key(self.table, *parts)
+
     def resolved_key(self) -> str:
         """The record id: explicit, from the record, or derived deterministically."""
         explicit = self.key or self.record.get(self.key_field)
@@ -209,6 +221,10 @@ class StagedItem:
             self.record.get("corpus"),
             canonical_json(self.record),
         )
+
+    def keyed_by_content(self, content_key: str) -> "StagedItem":
+        """A copy of this item recorded under ``content_key``."""
+        return StagedItem(self.table, dict(self.record), key=content_key)
 
     def normalised(self) -> dict[str, Any]:
         """The record to upsert, with every field set to the same stable value.
