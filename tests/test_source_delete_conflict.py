@@ -22,6 +22,24 @@ CONFLICT = (
 
 
 @pytest.fixture(autouse=True)
+def no_ontology_bindings(monkeypatch):
+    """Deleting a source first invalidates its ontology bindings.
+
+    That lookup reaches the database through the ontology repository, so it
+    is stubbed to "no bindings" here; binding invalidation has its own tests.
+    """
+    from open_notebook.ontology import repository as ontology_repository
+
+    async def no_bindings(source_id, *, reason, max_attempts=5):
+        return {"source": source_id, "corpora": [], "invalidated": 0}
+
+    monkeypatch.setattr(ontology_repository, "invalidate_source_bindings", no_bindings)
+    monkeypatch.setattr(
+        notebook_module, "invalidate_source_bindings", no_bindings, raising=False
+    )
+
+
+@pytest.fixture(autouse=True)
 def no_retry_delay(monkeypatch):
     # raising=False so the tests still run (and fail) against code without the retry
     monkeypatch.setattr(

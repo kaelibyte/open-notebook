@@ -1,0 +1,271 @@
+-- Migration 29: RACN ontology schema (issue #18, step 2/9)
+--
+-- Additive tables only. Every ontology record is schemafull and private
+-- (PERMISSIONS NONE) like the rest of the database; access is granted by
+-- repository code that resolves live notebook membership first.
+--
+-- Conventions:
+--   * `key` fields hold the versioned deterministic record key
+--     ("<table>:<hash>") used for import and replay; `id` is the same value.
+--   * evidence and binding links are stored as record links to ordinary
+--     `source`, `source_asset` and `notebook` records so a deleted source is
+--     reported as NONE instead of a dangling pointer.
+--   * paths are metadata (string fields), never file access.
+--   * created/updated are internal timestamps kept out of exports so repeated
+--     exports of one snapshot stay byte-identical.
+
+DEFINE TABLE IF NOT EXISTS ontology_corpus SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_corpus TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus_key ON TABLE ontology_corpus TYPE string;
+DEFINE FIELD IF NOT EXISTS label ON TABLE ontology_corpus TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS description ON TABLE ontology_corpus TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS status ON TABLE ontology_corpus TYPE string DEFAULT 'active';
+DEFINE FIELD IF NOT EXISTS active_snapshot ON TABLE ontology_corpus TYPE option<record<ontology_snapshot>>;
+DEFINE FIELD IF NOT EXISTS active_snapshot_id ON TABLE ontology_corpus TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS binding_generation ON TABLE ontology_corpus TYPE int DEFAULT 0;
+DEFINE FIELD IF NOT EXISTS baseline_kind ON TABLE ontology_corpus TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_corpus TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_corpus TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_corpus_key ON TABLE ontology_corpus FIELDS corpus_key UNIQUE;
+
+DEFINE TABLE IF NOT EXISTS ontology_snapshot SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_snapshot TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_snapshot TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS snapshot_key ON TABLE ontology_snapshot TYPE string;
+DEFINE FIELD IF NOT EXISTS kind ON TABLE ontology_snapshot TYPE string;
+DEFINE FIELD IF NOT EXISTS status ON TABLE ontology_snapshot TYPE string DEFAULT 'staged';
+DEFINE FIELD IF NOT EXISTS notebook_ids ON TABLE ontology_snapshot TYPE array<record<notebook>>;
+DEFINE FIELD IF NOT EXISTS notebook_keys ON TABLE ontology_snapshot TYPE array<string>;
+DEFINE FIELD IF NOT EXISTS scope_sha256 ON TABLE ontology_snapshot TYPE string;
+DEFINE FIELD IF NOT EXISTS expected_item_count ON TABLE ontology_snapshot TYPE int DEFAULT 0;
+DEFINE FIELD IF NOT EXISTS staged_item_count ON TABLE ontology_snapshot TYPE int DEFAULT 0;
+DEFINE FIELD IF NOT EXISTS binding_generation ON TABLE ontology_snapshot TYPE int DEFAULT 0;
+DEFINE FIELD IF NOT EXISTS parent_snapshot ON TABLE ontology_snapshot TYPE option<record<ontology_snapshot>>;
+DEFINE FIELD IF NOT EXISTS mapping_version ON TABLE ontology_snapshot TYPE string;
+DEFINE FIELD IF NOT EXISTS shapes_version ON TABLE ontology_snapshot TYPE string;
+DEFINE FIELD IF NOT EXISTS baseline_kind ON TABLE ontology_snapshot TYPE string;
+DEFINE FIELD IF NOT EXISTS baseline_snapshot ON TABLE ontology_snapshot TYPE option<record<ontology_snapshot>>;
+DEFINE FIELD IF NOT EXISTS batch_count ON TABLE ontology_snapshot TYPE int DEFAULT 0;
+DEFINE FIELD IF NOT EXISTS published_at ON TABLE ontology_snapshot TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS failed_reason ON TABLE ontology_snapshot TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_snapshot TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_snapshot TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_snapshot_key ON TABLE ontology_snapshot FIELDS key UNIQUE;
+DEFINE INDEX IF NOT EXISTS ontology_snapshot_corpus ON TABLE ontology_snapshot FIELDS corpus, status;
+
+DEFINE TABLE IF NOT EXISTS ontology_source_asset SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_source_asset TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_source_asset TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS asset_key ON TABLE ontology_source_asset TYPE string;
+DEFINE FIELD IF NOT EXISTS sha256 ON TABLE ontology_source_asset TYPE string;
+DEFINE FIELD IF NOT EXISTS size_bytes ON TABLE ontology_source_asset TYPE option<int>;
+DEFINE FIELD IF NOT EXISTS media_type ON TABLE ontology_source_asset TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS label ON TABLE ontology_source_asset TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS metadata ON TABLE ontology_source_asset TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_source_asset TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_source_asset TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_source_asset_key ON TABLE ontology_source_asset FIELDS corpus, asset_key UNIQUE;
+DEFINE INDEX IF NOT EXISTS ontology_source_asset_digest ON TABLE ontology_source_asset FIELDS sha256;
+
+DEFINE TABLE IF NOT EXISTS ontology_source_binding SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_source_binding TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_source_binding TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS binding_key ON TABLE ontology_source_binding TYPE string;
+DEFINE FIELD IF NOT EXISTS source ON TABLE ontology_source_binding TYPE record<source>;
+DEFINE FIELD IF NOT EXISTS asset ON TABLE ontology_source_binding TYPE record<ontology_source_asset>;
+DEFINE FIELD IF NOT EXISTS asset_sha256 ON TABLE ontology_source_binding TYPE string;
+DEFINE FIELD IF NOT EXISTS source_sha256 ON TABLE ontology_source_binding TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS locator ON TABLE ontology_source_binding TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS status ON TABLE ontology_source_binding TYPE string DEFAULT 'active';
+DEFINE FIELD IF NOT EXISTS invalidated_reason ON TABLE ontology_source_binding TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS invalidated_at ON TABLE ontology_source_binding TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_source_binding TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_source_binding TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_source_binding_key ON TABLE ontology_source_binding FIELDS corpus, binding_key UNIQUE;
+DEFINE INDEX IF NOT EXISTS ontology_source_binding_source ON TABLE ontology_source_binding FIELDS source;
+
+DEFINE TABLE IF NOT EXISTS ontology_edition SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_edition TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_edition TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS edition_key ON TABLE ontology_edition TYPE string;
+DEFINE FIELD IF NOT EXISTS label ON TABLE ontology_edition TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS publication_date ON TABLE ontology_edition TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS metadata ON TABLE ontology_edition TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_edition TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_edition TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_edition_key ON TABLE ontology_edition FIELDS corpus, edition_key UNIQUE;
+
+DEFINE TABLE IF NOT EXISTS ontology_spec_family SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_spec_family TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_spec_family TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS family_key ON TABLE ontology_spec_family TYPE string;
+DEFINE FIELD IF NOT EXISTS label ON TABLE ontology_spec_family TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS metadata ON TABLE ontology_spec_family TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_spec_family TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_spec_family TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_spec_family_key ON TABLE ontology_spec_family FIELDS corpus, family_key UNIQUE;
+
+DEFINE TABLE IF NOT EXISTS ontology_spec_part SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_spec_part TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_spec_part TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS part_key ON TABLE ontology_spec_part TYPE string;
+DEFINE FIELD IF NOT EXISTS family ON TABLE ontology_spec_part TYPE record<ontology_spec_family>;
+DEFINE FIELD IF NOT EXISTS edition ON TABLE ontology_spec_part TYPE record<ontology_edition>;
+DEFINE FIELD IF NOT EXISTS label ON TABLE ontology_spec_part TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS metadata ON TABLE ontology_spec_part TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_spec_part TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_spec_part TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_spec_part_key ON TABLE ontology_spec_part FIELDS corpus, part_key UNIQUE;
+
+DEFINE TABLE IF NOT EXISTS ontology_segment SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_segment TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_segment TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS segment_key ON TABLE ontology_segment TYPE string;
+DEFINE FIELD IF NOT EXISTS source ON TABLE ontology_segment TYPE record<source>;
+DEFINE FIELD IF NOT EXISTS asset ON TABLE ontology_segment TYPE record<ontology_source_asset>;
+DEFINE FIELD IF NOT EXISTS ordinal ON TABLE ontology_segment TYPE int;
+DEFINE FIELD IF NOT EXISTS text ON TABLE ontology_segment TYPE string;
+DEFINE FIELD IF NOT EXISTS locator ON TABLE ontology_segment TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS derived_from ON TABLE ontology_segment TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_segment TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_segment TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_segment_key ON TABLE ontology_segment FIELDS corpus, segment_key UNIQUE;
+DEFINE INDEX IF NOT EXISTS ontology_segment_source ON TABLE ontology_segment FIELDS source;
+
+DEFINE TABLE IF NOT EXISTS ontology_extraction SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_extraction TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_extraction TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS extraction_key ON TABLE ontology_extraction TYPE string;
+DEFINE FIELD IF NOT EXISTS source ON TABLE ontology_extraction TYPE record<source>;
+DEFINE FIELD IF NOT EXISTS asset ON TABLE ontology_extraction TYPE record<ontology_source_asset>;
+DEFINE FIELD IF NOT EXISTS binding ON TABLE ontology_extraction TYPE option<record<ontology_source_binding>>;
+DEFINE FIELD IF NOT EXISTS status ON TABLE ontology_extraction TYPE string DEFAULT 'staged';
+DEFINE FIELD IF NOT EXISTS parser ON TABLE ontology_extraction TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS parser_version ON TABLE ontology_extraction TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS segment_count ON TABLE ontology_extraction TYPE int DEFAULT 0;
+DEFINE FIELD IF NOT EXISTS metadata ON TABLE ontology_extraction TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_extraction TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_extraction TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_extraction_key ON TABLE ontology_extraction FIELDS corpus, extraction_key UNIQUE;
+DEFINE INDEX IF NOT EXISTS ontology_extraction_source ON TABLE ontology_extraction FIELDS source;
+
+DEFINE TABLE IF NOT EXISTS ontology_assertion SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_assertion TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_assertion TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS assertion_key ON TABLE ontology_assertion TYPE string;
+DEFINE FIELD IF NOT EXISTS subject ON TABLE ontology_assertion TYPE string;
+DEFINE FIELD IF NOT EXISTS predicate ON TABLE ontology_assertion TYPE string;
+DEFINE FIELD IF NOT EXISTS object_literal ON TABLE ontology_assertion TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS object_iri ON TABLE ontology_assertion TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS knowledge_type ON TABLE ontology_assertion TYPE string;
+DEFINE FIELD IF NOT EXISTS label ON TABLE ontology_assertion TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS assertion_kind ON TABLE ontology_assertion TYPE string DEFAULT 'requirement';
+DEFINE FIELD IF NOT EXISTS review_state ON TABLE ontology_assertion TYPE string DEFAULT 'unreviewed';
+DEFINE FIELD IF NOT EXISTS metadata ON TABLE ontology_assertion TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_assertion TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_assertion TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_assertion_key ON TABLE ontology_assertion FIELDS corpus, assertion_key UNIQUE;
+DEFINE INDEX IF NOT EXISTS ontology_assertion_subject ON TABLE ontology_assertion FIELDS corpus, subject;
+
+DEFINE TABLE IF NOT EXISTS ontology_assertion_revision SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_assertion_revision TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_assertion_revision TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS revision_key ON TABLE ontology_assertion_revision TYPE string;
+DEFINE FIELD IF NOT EXISTS assertion ON TABLE ontology_assertion_revision TYPE record<ontology_assertion>;
+DEFINE FIELD IF NOT EXISTS assertion_key ON TABLE ontology_assertion_revision TYPE string;
+DEFINE FIELD IF NOT EXISTS revision ON TABLE ontology_assertion_revision TYPE int;
+DEFINE FIELD IF NOT EXISTS content_sha256 ON TABLE ontology_assertion_revision TYPE string;
+DEFINE FIELD IF NOT EXISTS statement ON TABLE ontology_assertion_revision TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS review_state ON TABLE ontology_assertion_revision TYPE string DEFAULT 'unreviewed';
+DEFINE FIELD IF NOT EXISTS review_state_source ON TABLE ontology_assertion_revision TYPE string DEFAULT 'assertion';
+DEFINE FIELD IF NOT EXISTS supersedes ON TABLE ontology_assertion_revision TYPE option<record<ontology_assertion_revision>>;
+DEFINE FIELD IF NOT EXISTS metadata ON TABLE ontology_assertion_revision TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_assertion_revision TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_assertion_revision TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_assertion_revision_key ON TABLE ontology_assertion_revision FIELDS corpus, revision_key UNIQUE;
+DEFINE INDEX IF NOT EXISTS ontology_assertion_revision_assertion ON TABLE ontology_assertion_revision FIELDS assertion, revision;
+
+DEFINE TABLE IF NOT EXISTS ontology_passage SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_passage TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_passage TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS passage_key ON TABLE ontology_passage TYPE string;
+DEFINE FIELD IF NOT EXISTS segment ON TABLE ontology_passage TYPE option<record<ontology_segment>>;
+DEFINE FIELD IF NOT EXISTS ordinal ON TABLE ontology_passage TYPE int;
+DEFINE FIELD IF NOT EXISTS text ON TABLE ontology_passage TYPE string;
+DEFINE FIELD IF NOT EXISTS locator ON TABLE ontology_passage TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_passage TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_passage TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_passage_key ON TABLE ontology_passage FIELDS corpus, passage_key UNIQUE;
+DEFINE INDEX IF NOT EXISTS ontology_passage_segment ON TABLE ontology_passage FIELDS segment;
+
+DEFINE TABLE IF NOT EXISTS ontology_evidence SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_evidence TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_evidence TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS evidence_key ON TABLE ontology_evidence TYPE string;
+DEFINE FIELD IF NOT EXISTS revision ON TABLE ontology_evidence TYPE record<ontology_assertion_revision>;
+DEFINE FIELD IF NOT EXISTS revision_key ON TABLE ontology_evidence TYPE string;
+DEFINE FIELD IF NOT EXISTS passage ON TABLE ontology_evidence TYPE option<record<ontology_passage>>;
+DEFINE FIELD IF NOT EXISTS segment ON TABLE ontology_evidence TYPE option<record<ontology_segment>>;
+DEFINE FIELD IF NOT EXISTS source ON TABLE ontology_evidence TYPE option<record<source>>;
+DEFINE FIELD IF NOT EXISTS asset ON TABLE ontology_evidence TYPE option<record<ontology_source_asset>>;
+DEFINE FIELD IF NOT EXISTS locator ON TABLE ontology_evidence TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS quote_sha256 ON TABLE ontology_evidence TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS role ON TABLE ontology_evidence TYPE string DEFAULT 'supports';
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_evidence TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_evidence TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_evidence_key ON TABLE ontology_evidence FIELDS corpus, evidence_key UNIQUE;
+DEFINE INDEX IF NOT EXISTS ontology_evidence_revision ON TABLE ontology_evidence FIELDS revision;
+
+DEFINE TABLE IF NOT EXISTS ontology_reference SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_reference TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_reference TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS reference_key ON TABLE ontology_reference TYPE string;
+DEFINE FIELD IF NOT EXISTS from_assertion ON TABLE ontology_reference TYPE record<ontology_assertion>;
+DEFINE FIELD IF NOT EXISTS to_assertion ON TABLE ontology_reference TYPE option<record<ontology_assertion>>;
+DEFINE FIELD IF NOT EXISTS target_iri ON TABLE ontology_reference TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS relation ON TABLE ontology_reference TYPE string;
+DEFINE FIELD IF NOT EXISTS locator ON TABLE ontology_reference TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS resolution ON TABLE ontology_reference TYPE string DEFAULT 'resolved';
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_reference TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_reference TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_reference_key ON TABLE ontology_reference FIELDS corpus, reference_key UNIQUE;
+DEFINE INDEX IF NOT EXISTS ontology_reference_from ON TABLE ontology_reference FIELDS from_assertion;
+
+DEFINE TABLE IF NOT EXISTS ontology_review_event SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_review_event TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_review_event TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS event_key ON TABLE ontology_review_event TYPE string;
+DEFINE FIELD IF NOT EXISTS assertion ON TABLE ontology_review_event TYPE record<ontology_assertion>;
+DEFINE FIELD IF NOT EXISTS revision ON TABLE ontology_review_event TYPE record<ontology_assertion_revision>;
+DEFINE FIELD IF NOT EXISTS action ON TABLE ontology_review_event TYPE string;
+DEFINE FIELD IF NOT EXISTS actor ON TABLE ontology_review_event TYPE string;
+DEFINE FIELD IF NOT EXISTS occurred_at ON TABLE ontology_review_event TYPE string;
+DEFINE FIELD IF NOT EXISTS note ON TABLE ontology_review_event TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_review_event TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_review_event TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_review_event_key ON TABLE ontology_review_event FIELDS corpus, event_key UNIQUE;
+
+DEFINE TABLE IF NOT EXISTS ontology_gap SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_gap TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_gap TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS gap_key ON TABLE ontology_gap TYPE string;
+DEFINE FIELD IF NOT EXISTS kind ON TABLE ontology_gap TYPE string;
+DEFINE FIELD IF NOT EXISTS statement ON TABLE ontology_gap TYPE string;
+DEFINE FIELD IF NOT EXISTS assertion ON TABLE ontology_gap TYPE option<record<ontology_assertion>>;
+DEFINE FIELD IF NOT EXISTS status ON TABLE ontology_gap TYPE string DEFAULT 'open';
+DEFINE FIELD IF NOT EXISTS metadata ON TABLE ontology_gap TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_gap TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_gap TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_gap_key ON TABLE ontology_gap FIELDS corpus, gap_key UNIQUE;
+
+DEFINE TABLE IF NOT EXISTS ontology_snapshot_item SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_snapshot_item TYPE string;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_snapshot_item TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_snapshot_item TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS snapshot ON TABLE ontology_snapshot_item TYPE record<ontology_snapshot>;
+DEFINE FIELD IF NOT EXISTS snapshot_key ON TABLE ontology_snapshot_item TYPE string;
+DEFINE FIELD IF NOT EXISTS item_key ON TABLE ontology_snapshot_item TYPE string;
+DEFINE FIELD IF NOT EXISTS table_name ON TABLE ontology_snapshot_item TYPE string;
+DEFINE FIELD IF NOT EXISTS record_key ON TABLE ontology_snapshot_item TYPE string;
+DEFINE FIELD IF NOT EXISTS binding_generation ON TABLE ontology_snapshot_item TYPE int DEFAULT 0;
+DEFINE INDEX IF NOT EXISTS ontology_snapshot_item_key ON TABLE ontology_snapshot_item FIELDS snapshot, item_key UNIQUE;

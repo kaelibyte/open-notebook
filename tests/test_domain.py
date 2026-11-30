@@ -354,10 +354,17 @@ class TestSourceDomain:
             # Verify file exists
             assert tmp_path.exists()
 
-            # Mock the parent delete method to avoid database operations
+            # Mock the parent delete method to avoid database operations.
+            # Deleting a source first invalidates its ontology bindings, which
+            # reach the database through the ontology repository's seam.
             with (
                 patch(
                     "open_notebook.domain.notebook.repo_query", new_callable=AsyncMock
+                ),
+                patch(
+                    "open_notebook.ontology.repository.repo_query",
+                    new_callable=AsyncMock,
+                    return_value=[],
                 ),
                 patch.object(
                     Source.__bases__[0], "delete", new_callable=AsyncMock
@@ -386,9 +393,14 @@ class TestSourceDomain:
         # Create source without file asset
         source = Source(id="source:test_no_file", title="Test Source", asset=None)
 
-        # Mock the parent delete method
+        # Mock the parent delete method and the ontology binding lookup
         with (
             patch("open_notebook.domain.notebook.repo_query", new_callable=AsyncMock),
+            patch(
+                "open_notebook.ontology.repository.repo_query",
+                new_callable=AsyncMock,
+                return_value=[],
+            ),
             patch.object(
                 Source.__bases__[0], "delete", new_callable=AsyncMock
             ) as mock_delete,
@@ -410,9 +422,14 @@ class TestSourceDomain:
             asset=Asset(file_path="/nonexistent/path/file.txt"),
         )
 
-        # Mock the parent delete method
+        # Mock the parent delete method and the ontology binding lookup
         with (
             patch("open_notebook.domain.notebook.repo_query", new_callable=AsyncMock),
+            patch(
+                "open_notebook.ontology.repository.repo_query",
+                new_callable=AsyncMock,
+                return_value=[],
+            ),
             patch.object(
                 Source.__bases__[0], "delete", new_callable=AsyncMock
             ) as mock_delete,

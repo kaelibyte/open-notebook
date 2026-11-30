@@ -1,0 +1,24 @@
+-- Migration 29 rollback: remove the RACN ontology tables (issue #18).
+--
+-- Additive only, so the down migration drops exactly what 29 created and
+-- touches nothing that existed before it. Ontology snapshots, staging rows and
+-- bindings are the only data lost; sources, notes, insights, embeddings and
+-- reference relationships are untouched.
+
+REMOVE TABLE IF EXISTS ontology_snapshot_item;
+REMOVE TABLE IF EXISTS ontology_gap;
+REMOVE TABLE IF EXISTS ontology_review_event;
+REMOVE TABLE IF EXISTS ontology_reference;
+REMOVE TABLE IF EXISTS ontology_evidence;
+REMOVE TABLE IF EXISTS ontology_passage;
+REMOVE TABLE IF EXISTS ontology_assertion_revision;
+REMOVE TABLE IF EXISTS ontology_assertion;
+REMOVE TABLE IF EXISTS ontology_extraction;
+REMOVE TABLE IF EXISTS ontology_segment;
+REMOVE TABLE IF EXISTS ontology_spec_part;
+REMOVE TABLE IF EXISTS ontology_spec_family;
+REMOVE TABLE IF EXISTS ontology_edition;
+REMOVE TABLE IF EXISTS ontology_source_binding;
+REMOVE TABLE IF EXISTS ontology_source_asset;
+REMOVE TABLE IF EXISTS ontology_snapshot;
+REMOVE TABLE IF EXISTS ontology_corpus;
