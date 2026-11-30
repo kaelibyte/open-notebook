@@ -54,31 +54,6 @@ def _api_container_state(stack: "OntologyStack") -> str:
     return result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
 
 
-def _api_reachable_from_network(stack: "OntologyStack") -> bool:
-    """Health-check the API from inside the stack when its host port is closed.
-
-    Covered is still the real API process and its published health route; only
-    the transport differs, so a daemon that never publishes host ports for
-    internal networks does not turn a working deployment into a failure.
-    """
-    result = stack.compose(
-        "exec",
-        "-T",
-        "api",
-        "/app/.venv/bin/python",
-        "-c",
-        (
-            "import json,sys,urllib.request;"
-            "sys.exit(0 if json.load(urllib.request.urlopen("
-            "'http://127.0.0.1:5055/health', timeout=3)).get('status')"
-            "=='healthy' else 1)"
-        ),
-        check=False,
-        timeout=60,
-    )
-    return result.returncode == 0
-
-
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind(("127.0.0.1", 0))
@@ -121,24 +96,98 @@ class OntologyStack:
     password: str
     operator_token: str
 
+    def isolate_protected_networks(self) -> bool:
+        """Deny the protected bridges a route to the host's own services.
+
+        Docker's default internal bridge still forwards to host services
+        listening on the bridge address. The isolated gateway mode removes
+        that route. Compose has no schema key for it yet, so the suite asks the
+        daemon to recreate the bridges with it; fixtures can be recreated under
+        the same profiles afterwards. Returns whether isolation is in effect.
+        """
+        isolated = True
+        for network in ("app", "endpoints", "database"):
+            name = f"{self.project}_{network}"
+            result = _run(
+                [
+                    "docker",
+                    "network",
+                    "create",
+                    "--internal",
+                    "--opt",
+                    "com.docker.network.bridge.gateway_mode_ipv4=isolated",
+                    "--opt",
+                    "com.docker.network.bridge.gateway_mode_ipv6=isolated",
+                    name,
+                ],
+                env=self.env,
+                timeout=60,
+            )
+            isolated = isolated and result.returncode == 0
+        if not isolated:
+            return False
+        # Recreate the services so they attach to the isolated bridges.
+        self.compose(
+            "--profile",
+            "test",
+            "up",
+            "-d",
+            "--no-build",
+            "--force-recreate",
+            timeout=240,
+        )
+        return True
+
     def wait_for_api(self, timeout: float = 240) -> None:
-        """Point api_url at whichever address serves this stack's API health."""
+        """Point api_url at the address this stack verified as serving the API.
+
+        The API client fixture, the runtime tests and the API URL all read this
+        one value, so a stack is never reported ready on a route the tests
+        cannot use.
+        """
         deadline = time.monotonic() + timeout
         last_error = ""
         while time.monotonic() < deadline:
-            for candidate in [self.api_url, self.published_loopback_url()]:
-                if candidate and self._health_ok(candidate):
+            for candidate in self.api_candidates():
+                if self._health_ok(candidate):
                     self.api_url = candidate
                     return
-            # Some Docker daemons publish ports on a different host port or not
-            # at all. Reach the API inside the project network in that case.
-            if _api_reachable_from_network(self):
-                return
             last_error = _api_container_state(self)
             time.sleep(2)
         raise AssertionError(
             f"API did not become healthy ({last_error})\n{self.logs()}"
         )
+
+    def api_candidates(self) -> list[str]:
+        """Loopback addresses that could serve this stack's API, verified first."""
+        candidates = [self.api_url]
+        for service, target in (
+            ("api", "5055/tcp"),
+            ("darwin-loopback-ingress", "15055/tcp"),
+        ):
+            published = self._published_loopback(service, target)
+            if published and published not in candidates:
+                candidates.append(published)
+        return candidates
+
+    def _published_loopback(self, service: str, target: str) -> str | None:
+        result = self.compose("ps", "-q", service, check=False)
+        container_id = result.stdout.strip().splitlines()
+        if not container_id:
+            return None
+        published = _run(
+            ["docker", "port", container_id[0], target],
+            env=self.env,
+            timeout=30,
+        )
+        if published.returncode:
+            return None
+        for line in published.stdout.strip().splitlines():
+            address, _, port = line.rpartition(":")
+            if address.startswith(("127.0.0.1", "0.0.0.0", "[::]")):
+                host = "127.0.0.1" if address != "[::]" else "[::1]"
+                return f"http://{host}:{port}"
+        return None
 
     def compose(
         self,
@@ -148,9 +197,9 @@ class OntologyStack:
         input_text: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         compose_files = [COMPOSE]
-        # Docker Desktop does not publish ports for internal-only networks, so
-        # it needs the test-only ingress. Linux publishes the production ports
-        # directly and must exercise the real file.
+        # A daemon that never publishes ports for internal-only networks needs
+        # the test-only ingress. Docker Desktop always does; Linux does when the
+        # suite asks for it (the protected CI job).
         if (
             sys.platform == "darwin"
             or os.environ.get("ONTOLOGY_TEST_LOOPBACK_INGRESS") == "1"
@@ -252,38 +301,6 @@ class OntologyStack:
         for config in network.get("IPAM", {}).get("Config", []):
             if config.get("Gateway"):
                 return f"http://{config['Gateway']}:{port}/"
-        return None
-
-    def api_health_served(self) -> bool:
-        """Whether any published entry point answers as this stack's API."""
-        return any(self._health_ok(url) for url in self.api_candidates())
-
-    def api_candidates(self) -> list[str]:
-        urls = [self.api_url]
-        loopback = self.published_loopback_url()
-        if loopback:
-            urls.append(loopback)
-        return urls
-
-    def published_loopback_url(self) -> str | None:
-        """Loopback address the daemon actually published the API on, if any."""
-        result = self.compose("ps", "-q", "api", check=False)
-        container_id = result.stdout.strip().splitlines()
-        if not container_id:
-            return None
-        published = _run(
-            ["docker", "port", container_id[0], "5055/tcp"],
-            env=self.env,
-            timeout=30,
-        )
-        if published.returncode:
-            return None
-        for line in published.stdout.strip().splitlines():
-            address = line.rsplit(":", 1)[0]
-            port = line.rsplit(":", 1)[-1]
-            if address.startswith(("127.0.0.1", "0.0.0.0", "[::]")):
-                host = "127.0.0.1" if address != "[::]" else "[::1]"
-                return f"http://{host}:{port}"
         return None
 
     @staticmethod
@@ -399,6 +416,7 @@ def ontology_stack(host_http_server: int) -> Iterator[OntologyStack]:
         )
         try:
             stack.compose("--profile", "test", "up", "-d", "--no-build", timeout=240)
+            stack.isolate_protected_networks()
             stack.wait_for_api()
 
             probe = stack.network_probe("api", [])

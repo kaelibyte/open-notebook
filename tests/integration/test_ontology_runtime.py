@@ -18,6 +18,12 @@ def _expect(response: httpx.Response, *statuses: int) -> dict:
     return response.json()
 
 
+def _ping(client: httpx.Client) -> None:
+    """Prove the API client's URL is the one the stack verified as reachable."""
+    response = client.get("/health")
+    assert response.status_code == 200, client.base_url
+
+
 def _wait_for_source(
     client: httpx.Client, source_id: str, *, require_embedding: bool = False
 ) -> dict:
@@ -79,6 +85,7 @@ def _create_model(
 
 @pytest.fixture(scope="session")
 def runtime_seed(api_client: httpx.Client, ontology_stack: OntologyStack) -> dict:
+    _ping(api_client)
     language_credential = _create_credential(
         api_client,
         "Synthetic language",

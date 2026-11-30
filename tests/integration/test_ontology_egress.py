@@ -1,7 +1,4 @@
 import json
-import sys
-import urllib.error
-import urllib.request
 
 import pytest
 
@@ -51,17 +48,6 @@ def test_host_bridge_positive_control(
     )
 
 
-def _published_health_status(url: str) -> int | None:
-    """HTTP status of the API health route at the daemon-published address."""
-    try:
-        with urllib.request.urlopen(f"{url}/health", timeout=3) as response:
-            return int(response.status)
-    except urllib.error.HTTPError as error:
-        return int(error.code)
-    except Exception:
-        return None
-
-
 @pytest.mark.parametrize("service", ["api", "worker"])
 def test_api_and_worker_namespaces_allow_only_internal_fixtures(
     ontology_stack: OntologyStack, host_http_server: int, service: str
@@ -79,33 +65,10 @@ def test_api_and_worker_namespaces_allow_only_internal_fixtures(
 
     report = ontology_stack.network_probe(service, denied)
     assert all(item["reachable"] for item in report["approved"]), report
-    reachable = {item["url"]: item for item in report["denied"] if item["reachable"]}
-    # A Linux bridge with route_localnet lets the network gateway proxy a port
-    # published on the host loopback. That is host port publishing, not the
-    # container reaching another network, so it is only accepted when the
-    # daemon really publishes the API on loopback and the gateway answers
-    # exactly as that published endpoint does.
-    published = ontology_stack.published_loopback_url()
-    published_status = (
-        _published_health_status(published) if published is not None else None
-    )
-    # Publishing the API on loopback also exposes the host's own loopback
-    # services through that gateway on Linux, which is host network behavior
-    # the test host controls, not container egress. Requiring a real published
-    # API and the same answer as that endpoint keeps it from masking anything.
-    gateway_exception = (
-        sys.platform.startswith("linux")
-        and published_status is not None
-        and reachable.get(gateway, {}).get("status") == published_status
-    )
-    if published_status is None:
-        print(f"No API published on loopback; gateway result stands: {gateway}")
-    unexpected = {
-        url: item
-        for url, item in reachable.items()
-        if not (gateway_exception and url == gateway)
-    }
-    assert not unexpected, report
+    # The protected bridges run with Docker's isolated gateway mode, so no
+    # denied destination may answer, including the bridge address that would
+    # otherwise forward to host services. There is no status-code exception.
+    assert not [item for item in report["denied"] if item["reachable"]], report
 
 
 @pytest.mark.parametrize("service", ["api", "worker"])
