@@ -1,0 +1,1664 @@
+"""Repository operations for the RACN ontology (issue #18).
+
+The module owns ontology writes and scope resolution:
+
+* :func:`stage_batch` writes a bounded batch privately into a staged snapshot.
+* :func:`publish_snapshot` compares-and-sets the corpus' active snapshot
+  pointer, checking the expected item count and binding generation.
+* :func:`resolve_scope` requires an explicit corpus and nonempty notebook IDs
+  and applies live membership before any traversal.
+
+Every read starts from :func:`resolve_scope`; nothing here can return evidence
+from a notebook the caller did not name.
+
+SurrealDB v2 behaviour this module depends on (each was verified against the
+pinned v2 image):
+
+* A record id bound from Python is not comparable to ``id`` in a ``WHERE``
+  clause, so ids are rebuilt server-side with
+  ``type::thing($table, $identifier)``.
+* ``MERGE`` rather than ``CONTENT``: ``CONTENT`` replaces the stored record and
+  drops ``VALUE``/``DEFAULT`` fields, so a replay is rejected by SCHEMAFULL.
+* A record's id is interpolated as a literal (``CREATE``/``UPSERT`` reject a
+  bound record there); ids are validated first and identifiers never contain
+  ``-``.
+* A cancelled transaction comes back as a result string inside the statement
+  list, so :func:`_transaction` inspects all statements.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from dataclasses import dataclass
+from typing import Any, Iterable, Mapping, Sequence
+
+from surrealdb import RecordID  # type: ignore
+
+from open_notebook.database.repository import db_connection, ensure_record_id
+from open_notebook.exceptions import (
+    DatabaseOperationError,
+    InvalidInputError,
+    NotFoundError,
+)
+from open_notebook.ontology.models import (
+    KEY_FIELDS,
+    PublicationResult,
+    ScopeResolution,
+    StagedItem,
+    canonical_json,
+    make_key,
+    normalise_snapshot_kind,
+    resolve_link_target,
+    sha256_text,
+    validate_record_id,
+    validate_staged_items,
+)
+
+#: Upper bound on the items one staging call may write.
+MAX_BATCH_ITEMS = 500
+
+#: Deletion retries mirror :class:`Source` deletion so a notebook delete and a
+#: worker racing on the same source do not fail the source delete.
+DELETE_MAX_ATTEMPTS = 5
+DELETE_RETRY_DELAY_SECONDS = 0.1
+
+MAPPING_VERSION = "racn-mapping/1"
+SHAPES_VERSION = "racn-shapes/1"
+BASELINE_EXPLICIT_EMPTY = "explicit_empty"
+
+CONFLICT_MARKER = "ontology-publish-conflict"
+
+_CORPUS_ID = re.compile(r"ontology_corpus:[A-Za-z0-9_][A-Za-z0-9_.-]{0,199}")
+_NOTEBOOK_ID = re.compile(r"notebook:[A-Za-z0-9_][A-Za-z0-9_.-]{0,199}")
+_SOURCE_ID = re.compile(r"source:[A-Za-z0-9_][A-Za-z0-9_.-]{0,199}")
+
+#: Link fields per staged table and the record type each one points at. Links
+#: are rebuilt with their type so a SCHEMAFULL field accepts them and a link to
+#: a missing record fails the whole batch instead of storing a dangling id.
+TABLE_LINKS: dict[str, dict[str, str]] = {
+    "ontology_edition": {"corpus": "ontology_corpus"},
+    "ontology_spec_family": {"corpus": "ontology_corpus"},
+    "ontology_spec_part": {
+        "corpus": "ontology_corpus",
+        "family": "ontology_spec_family",
+        "edition": "ontology_edition",
+    },
+    "ontology_source_asset": {"corpus": "ontology_corpus"},
+    "ontology_source_binding": {
+        "corpus": "ontology_corpus",
+        "source": "source",
+        "asset": "ontology_source_asset",
+    },
+    "ontology_extraction": {
+        "corpus": "ontology_corpus",
+        "source": "source",
+        "asset": "ontology_source_asset",
+        "binding": "ontology_source_binding",
+    },
+    "ontology_segment": {
+        "corpus": "ontology_corpus",
+        "source": "source",
+        "asset": "ontology_source_asset",
+    },
+    "ontology_assertion": {"corpus": "ontology_corpus"},
+    "ontology_assertion_revision": {
+        "corpus": "ontology_corpus",
+        "assertion": "ontology_assertion",
+        "supersedes": "ontology_assertion_revision",
+    },
+    "ontology_passage": {
+        "corpus": "ontology_corpus",
+        "segment": "ontology_segment",
+    },
+    "ontology_evidence": {
+        "corpus": "ontology_corpus",
+        "revision": "ontology_assertion_revision",
+        "passage": "ontology_passage",
+        "segment": "ontology_segment",
+        "source": "source",
+        "asset": "ontology_source_asset",
+    },
+    "ontology_reference": {
+        "corpus": "ontology_corpus",
+        "from_assertion": "ontology_assertion",
+        "to_assertion": "ontology_assertion",
+    },
+    "ontology_review_event": {
+        "corpus": "ontology_corpus",
+        "assertion": "ontology_assertion",
+        "revision": "ontology_assertion_revision",
+    },
+    "ontology_gap": {
+        "corpus": "ontology_corpus",
+        "assertion": "ontology_assertion",
+    },
+}
+
+#: Arrays of record ids written by this module rather than a payload.
+_LINK_ARRAYS = frozenset({"notebook_ids", "source_scope"})
+
+#: Link-shaped fields that hold a plain id string rather than a record link.
+_TEXT_LINKS = frozenset({name for name in KEY_FIELDS.values()} | {"key"})
+
+#: Fields the staging code owns: an extraction's ``source_scope`` alone decides
+#: which sources it may be read through, so a payload can never set it.
+_RESERVED_FIELDS = frozenset({"id", "source_scope", "created", "updated"})
+
+#: Guard parameters used by a precondition. They are re-bound under ``g*``
+#: before the block (see :func:`_guarded_transaction`).
+_GUARD_NAMES: tuple[str, ...] = (
+    "guard_corpus_type",
+    "guard_corpus_ident",
+    "guard_snapshot_type",
+    "guard_snapshot_ident",
+    "guard_scope",
+    "guard_scope_sha256",
+)
+
+
+class PublishConflict(InvalidInputError):
+    """A publish lost the compare-and-set or failed its preconditions."""
+
+    def __init__(
+        self, message: str, *, kind: str, snapshot_id: str | None = None
+    ) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.snapshot_id = snapshot_id
+
+
+# --------------------------------------------------------------------------
+# Identifiers
+
+
+def _is_conflict(error: BaseException) -> bool:
+    text = str(error).lower()
+    return "transaction" in text or "conflict" in text
+
+
+def _as_id(value: Any) -> str:
+    """Render a record id or plain value as text; ``None`` becomes empty."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    return str(ensure_record_id(value))
+
+
+def _ident(record_id: str) -> str:
+    """The identifier part of a ``table:key`` record id."""
+    return _split_id(record_id)[1]
+
+
+def _split_id(record_id: str) -> tuple[str, str]:
+    table, _, identifier = validate_record_id(record_id).partition(":")
+    return table, identifier.strip("\u27e8\u27e9")
+
+
+def _identifier_literal(identifier: str) -> str:
+    """A record identifier used in a ``table:key`` position.
+
+    Hyphens cannot appear there (SurrealQL parses ``-`` as subtraction), so
+    generated keys and their composite forms only use letters, digits,
+    underscores, dots and colons.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9_.:]{1,398}", identifier) or ".." in identifier:
+        raise InvalidInputError(f"Unsupported record identifier: {identifier!r}")
+    return identifier
+
+
+def _bind_id(record_id: str) -> RecordID:
+    """A record id the client serialises with its table, so links stay links."""
+    table, identifier = _split_id(record_id)
+    return RecordID(table, identifier)
+
+
+def _literal_id(record_id: str) -> str:
+    """A SurrealQL record literal for a validated id (ids with ``-`` quoted)."""
+    table, identifier = _split_id(record_id)
+    if "-" in identifier:
+        return f"{table}:\u27e8{identifier}\u27e9"
+    return f"{table}:{identifier}"
+
+
+def _field_name(name: str) -> str:
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        return name
+    return canonical_json(name)
+
+
+def parse_scope(notebook_ids: Iterable[str] | None) -> list[str]:
+    """Validate an explicit notebook scope; empty or absent scope is rejected."""
+    if notebook_ids is None:
+        raise InvalidInputError("notebook_ids is required")
+    if isinstance(notebook_ids, (str, bytes)):
+        raise InvalidInputError("notebook_ids must be a list of notebook ids")
+    scope: list[str] = []
+    for value in notebook_ids:
+        if not isinstance(value, str) or not _NOTEBOOK_ID.fullmatch(value.strip()):
+            raise InvalidInputError(f"Invalid notebook id: {value!r}")
+        record_id = _as_id(value)
+        if record_id not in scope:
+            scope.append(record_id)
+    if not scope:
+        raise InvalidInputError("notebook_ids must not be empty")
+    return scope
+
+
+def parse_corpus_id(corpus_id: str) -> str:
+    if not isinstance(corpus_id, str) or not _CORPUS_ID.fullmatch(corpus_id.strip()):
+        raise InvalidInputError(f"Invalid corpus id: {corpus_id!r}")
+    return _as_id(corpus_id)
+
+
+def parse_source_id(source_id: str) -> str:
+    if not isinstance(source_id, str) or not _SOURCE_ID.fullmatch(source_id.strip()):
+        raise InvalidInputError(f"Invalid source id: {source_id!r}")
+    return _as_id(source_id)
+
+
+def parse_snapshot_id(snapshot_id: str) -> str:
+    record_id = validate_record_id(snapshot_id, label="snapshot id")
+    if record_id.partition(":")[0] != "ontology_snapshot":
+        raise InvalidInputError("snapshot id must be an ontology_snapshot record")
+    return record_id
+
+
+# --------------------------------------------------------------------------
+# Query helpers
+
+
+async def _transaction(
+    query: str, variables: Mapping[str, Any] | None = None
+) -> tuple[bool, str, Any]:
+    """Run one statement or transaction and report whether it committed.
+
+    SurrealDB reports a cancelled transaction as a result string inside the
+    statement list, so the whole list is inspected rather than only its last
+    entry. Returns ``(committed, error_detail, returned_value)``.
+    """
+    async with db_connection() as connection:
+        try:
+            result = await connection.query(query, dict(variables or {}))
+        except Exception as exc:  # transport errors, e.g. a parse error
+            text = str(exc)
+            if "Parse error" in text or "problem with the database" in text:
+                raise DatabaseOperationError(text) from exc
+            if _is_conflict(exc):
+                return False, text, None
+            raise
+    statements = result if isinstance(result, list) else [result]
+    returned: Any = None
+    for statement in statements:
+        if isinstance(statement, dict) and statement.get("code") is not None:
+            return False, str(statement.get("message") or statement), None
+        if isinstance(statement, str):
+            return False, statement, None
+        if statement is not None:
+            returned = statement
+    return True, "", returned
+
+
+async def _read(query: str, variables: Mapping[str, Any] | None = None) -> Any:
+    """Read the single value of one SELECT or RETURN.
+
+    A result string is never a record: statement errors are raised and any
+    other string (an ``ONLY`` miss reads back as its id) means "no value".
+    """
+    async with db_connection() as connection:
+        result = await connection.query(query, dict(variables or {}))
+    statements = result if isinstance(result, list) else [result]
+    value: Any = None
+    for statement in statements:
+        if isinstance(statement, dict) and statement.get("code") is not None:
+            raise DatabaseOperationError(str(statement.get("message") or statement))
+        if isinstance(statement, str):
+            if (
+                "failed transaction" in statement
+                or "cancelled transaction" in statement
+            ):
+                raise RuntimeError(statement)
+            if statement.startswith(("Found ", "Database ", "There was a problem")):
+                raise DatabaseOperationError(statement)
+            value = None
+            continue
+        if statement is not None:
+            value = statement
+    return value
+
+
+async def _execute(query: str, variables: Mapping[str, Any] | None = None) -> Any:
+    """Run a read, retrying transaction conflicts."""
+    last: BaseException | None = None
+    for attempt in range(1, DELETE_MAX_ATTEMPTS + 1):
+        try:
+            return await _read(query, variables)
+        except RuntimeError as exc:
+            last = exc
+            if not _is_conflict(exc) or attempt == DELETE_MAX_ATTEMPTS:
+                raise
+            await asyncio.sleep(DELETE_RETRY_DELAY_SECONDS * attempt)
+    raise DatabaseOperationError(str(last))
+
+
+async def _first(query: str, variables: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Read one record, accepting a list-wrapped result for ``ONLY`` queries."""
+    row = await _execute(query, variables)
+    if isinstance(row, list):
+        row = row[0] if row else None
+    return row if isinstance(row, dict) and row else None
+
+
+def _conflict_detail(result: Any) -> str:
+    if not isinstance(result, str):
+        return ""
+    match = re.search(r"An error occurred when: (.*)$", result.strip(), re.S)
+    text = match.group(1) if match else result
+    return text.strip().strip("'").strip()
+
+
+def _conflict_kind(detail: str) -> str:
+    return "item_count" if "-count" in detail else "compare_and_set"
+
+
+async def _snapshot_state(snapshot_id: str) -> dict[str, Any] | None:
+    """Read the fields a guarded write depends on, in one plain statement."""
+    return await _first(
+        "SELECT status, corpus, notebook_keys, scope_sha256, "
+        "staged_item_count FROM ONLY type::thing($table, $ident);",
+        {
+            "table": _split_id(snapshot_id)[0],
+            "ident": _split_id(snapshot_id)[1],
+        },
+    )
+
+
+def _snapshot_is_staged(
+    state: Mapping[str, Any] | None,
+    *,
+    corpus_id: str,
+    scope: Sequence[str],
+    scope_sha256: str,
+    expected_count: int | None = None,
+) -> bool:
+    """True when ``state`` still describes a staged snapshot of this scope.
+
+    Conditions are evaluated in Python: inside a transaction this SurrealDB
+    v2 build drops the value of a ``LET`` comparison, so a guard written in
+    SurrealQL can pass or fail for reasons unrelated to the data.
+    """
+    if not state:
+        return False
+    if state.get("status") != "staged":
+        return False
+    if _as_id(state.get("corpus")) != corpus_id:
+        return False
+    if list(state.get("notebook_keys") or []) != list(scope):
+        return False
+    if state.get("scope_sha256") != scope_sha256:
+        return False
+    if (
+        expected_count is not None
+        and int(state.get("staged_item_count") or 0) != expected_count
+    ):
+        return False
+    return True
+
+
+#: Merged into a snapshot after a batch commits. Counted from the snapshot's
+#: own item rows, so a replayed batch keeps the count unchanged.
+_STAGE_COUNTERS = (
+    "UPDATE {target} SET staged_item_count = {count}, "
+    "batch_count = (batch_count OR 0) + 1;"
+)
+
+
+# --------------------------------------------------------------------------
+# Corpus and snapshot reads
+
+
+async def create_corpus(
+    label: str | None = None,
+    *,
+    corpus_key: str | None = None,
+    baseline: str = "derived",
+) -> str:
+    """Create a corpus; replaying the same key returns the existing corpus.
+
+    A new corpus starts with an explicit empty baseline: it exposes no
+    sources, so nothing can read through it until a binding is staged.
+    """
+    corpus_key = corpus_key or make_key(
+        "ontology_corpus", label or "", canonical_json({"label": label})
+    )
+    record_id = parse_corpus_id(corpus_key)
+    if baseline not in {"derived", BASELINE_EXPLICIT_EMPTY}:
+        raise InvalidInputError(f"Unknown baseline kind: {baseline!r}")
+    if await _exists(record_id):
+        return record_id
+    committed, detail, _ = await _transaction(
+        f"CREATE {_literal_id(record_id)} SET "
+        "key = $corpus_key, corpus_key = $corpus_key, label = $label, "
+        "status = 'active', binding_generation = 0, "
+        "snapshot_binding_generation = 0, baseline_kind = $baseline, "
+        "snapshot_ids = [];",
+        {"corpus_key": record_id, "label": label, "baseline": baseline},
+    )
+    if not committed:
+        raise DatabaseOperationError(f"Could not create corpus: {detail}")
+    return record_id
+
+
+async def _exists(record_id: str) -> bool:
+    return bool(
+        await _execute(
+            "SELECT id FROM ONLY type::thing($target);", {"target": record_id}
+        )
+    )
+
+
+async def get_corpus(corpus_id: str) -> dict[str, Any]:
+    parsed = parse_corpus_id(corpus_id)
+    archive = await _first(
+        "SELECT * FROM ONLY type::thing($corpus);", {"corpus": parsed}
+    )
+    if not archive:
+        raise NotFoundError(f"Ontology corpus {corpus_id} not found")
+    return archive
+
+
+async def get_snapshot(snapshot_id: str) -> dict[str, Any]:
+    parsed = parse_snapshot_id(snapshot_id)
+    archive = await _first(
+        "SELECT * FROM ONLY type::thing($snapshot);", {"snapshot": parsed}
+    )
+    if not archive:
+        raise NotFoundError(f"Ontology snapshot {snapshot_id} not found")
+    return archive
+
+
+async def get_active_snapshot_id(corpus_id: str) -> str | None:
+    archive = await get_corpus(corpus_id)
+    active = archive.get("active_snapshot")
+    return str(active) if active else None
+
+
+async def get_binding_generation(corpus_id: str) -> int:
+    archive = await get_corpus(corpus_id)
+    return int(archive.get("binding_generation") or 0)
+
+
+def _scope_public(scope: Mapping[str, Any] | None) -> dict[str, Any]:
+    scope = scope or {}
+    return {
+        "notebooks": [str(item) for item in scope.get("notebooks") or []],
+        "sources": [str(item) for item in scope.get("sources") or []],
+        "assets": [str(item) for item in scope.get("assets") or []],
+    }
+
+
+async def _read_values(table: str, field: str) -> list[Any]:
+    """One field of every row in ``table``.
+
+    ``SELECT VALUE a, b`` sends ``a`` as the projection and drops the rest,
+    so multi-row reads ask for a single field and fetch the rest per row.
+    """
+    rows = await _execute(f"SELECT VALUE {field} FROM {table};", {})
+    if rows is None:
+        return []
+    return rows if isinstance(rows, list) else [rows]
+
+
+async def _read_ids(table: str) -> list[str]:
+    """Record ids of every row in ``table``.
+
+    The rows are read directly from the connection: the shared read helper
+    reinterprets a record projection as a record field, which drops rows.
+    ``SELECT VALUE`` is avoided too, because it flattens a returned target.
+    """
+    async with db_connection() as connection:
+        rows = await connection.query(f"SELECT id FROM {table};", {})
+    ids: list[str] = []
+    for row in rows if isinstance(rows, list) else [rows]:
+        if not isinstance(row, dict) or row.get("id") is None:
+            continue
+        identifier = _as_id(row["id"])
+        if identifier.split(":", 1)[0] == table:
+            ids.append(identifier)
+    return ids
+
+
+async def _read_records(table: str, record_ids: Iterable[str]) -> list[dict[str, Any]]:
+    """Full rows for ``record_ids``, read one at a time."""
+    records = []
+    for record_id in record_ids:
+        record = await _read_one(table, _ident(record_id))
+        if isinstance(record, dict):
+            record.setdefault("id", record_id)
+            records.append(record)
+    return records
+
+
+async def _read_one(table: str, identifier: str) -> dict[str, Any] | None:
+    """One whole record, keyed by its identifier."""
+    projection = _ALL_FIELDS.get(table, "*")
+    record = await _first(
+        f"SELECT {projection} FROM ONLY type::thing($table, $ident);",
+        {"table": table, "ident": identifier},
+    )
+    return record if isinstance(record, dict) else None
+
+
+#: Fields that read back the whole row for tables whose records are small.
+_ALL_FIELDS: dict[str, str] = {}
+
+
+async def _read_bindings() -> list[dict[str, Any]]:
+    """Every source binding row."""
+    bindings: list[dict[str, Any]] = []
+    for record_id in await _read_ids("ontology_source_binding"):
+        row = await _read_one("ontology_source_binding", _ident(record_id))
+        if row is None:
+            continue
+        bindings.append(
+            {
+                "id": record_id,
+                "key": row.get("key") or record_id,
+                "binding_key": row.get("binding_key") or record_id,
+                "corpus": _as_id(row.get("corpus")),
+                "source": _as_id(row.get("source")),
+                "asset": _as_id(row.get("asset")) if row.get("asset") else "",
+                "asset_sha256": row.get("asset_sha256"),
+                "status": row.get("status"),
+            }
+        )
+    return bindings
+
+
+async def _read_edges() -> list[dict[str, Any]]:
+    """Every ``reference`` edge as ``{id, in, out}``."""
+    edges: list[dict[str, Any]] = []
+    for identifier in await _read_ids("reference"):
+        edge = await _first(
+            "SELECT * FROM ONLY type::thing($table, $ident);",
+            {"table": "reference", "ident": _ident(identifier)},
+        )
+        if isinstance(edge, dict):
+            edge.setdefault("id", identifier)
+            edges.append(edge)
+    return edges
+
+
+async def _live_links() -> dict[str, set[str]]:
+    """Map each source to the notebooks a ``reference`` edge points at."""
+    links: dict[str, set[str]] = {}
+    for edge in await _read_edges():
+        source, notebook = _as_id(edge.get("in")), _as_id(edge.get("out"))
+        if source and notebook:
+            links.setdefault(source, set()).add(notebook)
+    return links
+
+
+async def _asset_digests() -> dict[str, str]:
+    records = await _read_records(
+        "ontology_source_asset", await _read_ids("ontology_source_asset")
+    )
+    return {
+        _as_id(record.get("id") or record.get("asset_key") or ""): record.get("sha256")
+        for record in records
+        if record.get("sha256")
+    }
+
+
+async def resolve_scope(
+    corpus_id: str,
+    notebook_ids: Sequence[str] | None,
+    *,
+    include_bindings: bool = True,
+) -> ScopeResolution:
+    """Resolve an explicit corpus and notebook scope to its live members.
+
+    The corpus is looked up first, so a nonexistent or malformed corpus is a
+    404 or 400 rather than an empty result. Every notebook ID must resolve,
+    otherwise the existing ``NotFoundError`` is raised for it. Sources and
+    assets come from corpus bindings whose asset digest still matches and
+    whose Source has a live ``reference`` to one of the requested notebooks;
+    deleting the source, replacing its file, or unlinking the notebook
+    therefore removes the access immediately.
+    """
+    parsed_corpus = parse_corpus_id(corpus_id)
+    scope = parse_scope(notebook_ids)
+    archive = await get_corpus(parsed_corpus)
+
+    found = await _execute(
+        "SELECT VALUE id FROM notebook WHERE id INSIDE $scope;",
+        {"scope": [_bind_id(item) for item in scope]},
+    )
+    found_ids = (
+        found if isinstance(found, list) else ([found] if found is not None else [])
+    )
+    found_set = {_as_id(item) for item in found_ids}
+    for notebook_id in scope:
+        if notebook_id not in found_set:
+            raise NotFoundError(f"notebook with id {notebook_id} not found")
+
+    bindings: list[dict[str, Any]] = []
+    if not archive.get("lifetime_archived"):
+        # Rows are read with one-field projections and combined in Python:
+        # this SurrealDB v2 build collapses a multi-row ``SELECT *`` to one
+        # row and drops correlated subqueries, so scope is never guessed.
+        all_bindings = await _read_bindings()
+        live = await _live_links()
+        digests = await _asset_digests()
+        for binding in all_bindings:
+            if (
+                binding["corpus"] != parsed_corpus
+                or binding["status"] != "active"
+                or not binding["source"]
+            ):
+                continue
+            linked = live.get(binding["source"], set()) & set(scope)
+            if not linked:
+                continue
+            if (
+                binding["asset"]
+                and binding["asset_sha256"]
+                and binding["asset_sha256"] != digests.get(binding["asset"])
+            ):
+                continue
+            bindings.append(
+                {
+                    "id": binding["id"],
+                    "binding_key": binding["binding_key"],
+                    "source": binding["source"],
+                    "asset": binding["asset"],
+                    "asset_sha256": binding["asset_sha256"],
+                    "notebooks": sorted(linked),
+                }
+            )
+        bindings.sort(key=lambda binding: str(binding["binding_key"]))
+
+    allowed = _scope_public(archive)
+    if allowed["notebooks"]:
+        # A corpus with a recorded lifetime only serves those notebooks.
+        reachable = set(allowed["notebooks"]) & set(scope)
+        bindings = [
+            binding
+            for binding in bindings
+            if reachable and set(binding["notebooks"]) & reachable
+        ]
+    sources = sorted({binding["source"] for binding in bindings})
+    assets = sorted({binding["asset"] for binding in bindings})
+    return ScopeResolution(
+        corpus_id=parsed_corpus,
+        notebooks=scope,
+        sources=sources,
+        assets=assets,
+        binding_generation=int(archive.get("binding_generation") or 0),
+        corpus_keys=[parsed_corpus],
+        bindings=bindings if include_bindings else [],
+    )
+
+
+def _live_conditions() -> str:
+    return (
+        " AND (source = NONE OR source.id INSIDE $sources)"
+        " AND (asset = NONE OR asset.id INSIDE $assets)"
+        " AND (segment = NONE OR segment.source.id INSIDE $sources)"
+        " AND (passage = NONE OR passage.segment.source.id INSIDE $sources)"
+        " AND (revision = NONE OR revision.assertion.corpus = $corpus)"
+    )
+
+
+async def _read_rows(query: str, variables: Mapping[str, Any]) -> list[Any]:
+    """Read rows with a one-field projection.
+
+    A ``SELECT *`` collapses to the first row on this SurrealDB v2 build, so
+    every multi-row read asks for at least one projected field.
+    """
+    rows = await _execute(query, variables)
+    if rows is None:
+        return []
+    return rows if isinstance(rows, list) else [rows]
+
+
+async def _read_table(
+    table: str,
+    variables: Mapping[str, Any],
+    *,
+    where: str,
+    full: bool = False,
+) -> list[dict[str, Any]]:
+    """Rows of ``table`` matching ``where``.
+
+    Ids are collected with a projection and each row is then read whole:
+    a multi-row ``SELECT *`` collapses to one row on this build. Tables whose
+    records are small can read whole rows directly with ``full``.
+    """
+    if full:
+        rows = await _execute(
+            f"SELECT {_ALL_FIELDS.get(table, '*')} FROM {table} WHERE {where};",
+            variables,
+        )
+        if isinstance(rows, dict):
+            return [rows]
+        return [row for row in rows or [] if isinstance(row, dict)]
+    ids = await _execute(f"SELECT VALUE id FROM {table} WHERE {where};", variables)
+    record_ids = ids if isinstance(ids, list) else ([ids] if ids else [])
+    return await _read_records(
+        table, [_as_id(item) for item in record_ids if item is not None]
+    )
+
+
+async def _rows_in_scope(
+    table: str, scope: ScopeResolution, *, corpus_scoped: bool = False
+) -> list[dict[str, Any]]:
+    # Record-typed bindings: a plain id string does not compare to a record
+    # field on this SurrealDB v2 build and would silently match nothing.
+    variables = {
+        "corpus": _bind_id(scope.corpus_id),
+        "corpus_key": scope.corpus_id,
+        "corpus_keys": scope.corpus_keys,
+        "sources": [_bind_id(item) for item in scope.sources if item],
+        "assets": [_bind_id(item) for item in scope.assets if item],
+    }
+    # Read scoped rows without an embedded subquery: this build does not
+    # reliably evaluate those.
+    if corpus_scoped:
+        return await _read_table(table, variables, where="corpus = $corpus")
+    private_where = "$corpus_key IN $corpus_keys"
+    if table == "ontology_assertion":
+        private_where = "corpus = $corpus"
+    rows = await _read_table(table, variables, where=private_where)
+    if not scope.sources:
+        # Every scoped row links a source; an empty scope reaches nothing.
+        return []
+    allowed_sources = set(scope.sources)
+    allowed_assets = set(scope.assets)
+    filtered: list[dict[str, Any]] = []
+    for row in rows:
+        source = row.get("source")
+        asset = row.get("asset")
+        if source is not None and _as_id(source) not in allowed_sources:
+            continue
+        if asset is not None and _as_id(asset) not in allowed_assets:
+            continue
+        filtered.append(row)
+    return filtered
+
+
+async def list_assertions(
+    corpus_id: str, notebook_ids: Sequence[str] | None
+) -> list[dict[str, Any]]:
+    scope = await resolve_scope(corpus_id, notebook_ids, include_bindings=False)
+    return await _rows_in_scope("ontology_assertion", scope)
+
+
+async def list_revisions(
+    corpus_id: str, notebook_ids: Sequence[str] | None
+) -> list[dict[str, Any]]:
+    scope = await resolve_scope(corpus_id, notebook_ids, include_bindings=False)
+    return await _rows_in_scope("ontology_assertion_revision", scope)
+
+
+async def list_evidence(
+    corpus_id: str, notebook_ids: Sequence[str] | None
+) -> list[dict[str, Any]]:
+    scope = await resolve_scope(corpus_id, notebook_ids, include_bindings=False)
+    return await _rows_in_scope("ontology_evidence", scope)
+
+
+async def list_segments(
+    corpus_id: str, notebook_ids: Sequence[str] | None
+) -> list[dict[str, Any]]:
+    scope = await resolve_scope(corpus_id, notebook_ids, include_bindings=False)
+    return await _rows_in_scope("ontology_segment", scope)
+
+
+async def list_passages(
+    corpus_id: str, notebook_ids: Sequence[str] | None
+) -> list[dict[str, Any]]:
+    scope = await resolve_scope(corpus_id, notebook_ids, include_bindings=False)
+    return await _rows_in_scope("ontology_passage", scope)
+
+
+async def list_references(
+    corpus_id: str, notebook_ids: Sequence[str] | None
+) -> list[dict[str, Any]]:
+    scope = await resolve_scope(corpus_id, notebook_ids, include_bindings=False)
+    return await _rows_in_scope("ontology_reference", scope)
+
+
+async def list_review_events(
+    corpus_id: str, notebook_ids: Sequence[str] | None
+) -> list[dict[str, Any]]:
+    scope = await resolve_scope(corpus_id, notebook_ids, include_bindings=False)
+    return await _rows_in_scope("ontology_review_event", scope)
+
+
+async def list_extractions(
+    corpus_id: str, notebook_ids: Sequence[str] | None
+) -> list[dict[str, Any]]:
+    scope = await resolve_scope(corpus_id, notebook_ids, include_bindings=False)
+    return await _rows_in_scope("ontology_extraction", scope)
+
+
+async def list_spec_parts(
+    corpus_id: str, notebook_ids: Sequence[str] | None
+) -> list[dict[str, Any]]:
+    scope = await resolve_scope(corpus_id, notebook_ids, include_bindings=False)
+    return await _rows_in_scope("ontology_spec_part", scope)
+
+
+async def list_gaps(
+    corpus_id: str, notebook_ids: Sequence[str] | None
+) -> list[dict[str, Any]]:
+    scope = await resolve_scope(corpus_id, notebook_ids, include_bindings=False)
+    return await _rows_in_scope("ontology_gap", scope, corpus_scoped=True)
+
+
+async def list_assets(
+    corpus_id: str, notebook_ids: Sequence[str] | None
+) -> list[dict[str, Any]]:
+    """Assets reachable through at least one live binding in scope."""
+    scope = await resolve_scope(corpus_id, notebook_ids, include_bindings=False)
+    if not scope.assets:
+        return []
+    return await _read_table(
+        "ontology_source_asset",
+        {
+            "assets": [_bind_id(item) for item in scope.assets],
+            "corpus": scope.corpus_id,
+        },
+        where="id INSIDE $assets AND corpus = $corpus",
+    )
+
+
+async def stale_evidence(
+    corpus_id: str, notebook_ids: Sequence[str] | None
+) -> list[dict[str, Any]]:
+    """Evidence whose source binding no longer permits access (dangling citations)."""
+    scope = await resolve_scope(corpus_id, notebook_ids, include_bindings=False)
+    return await _read_table(
+        "ontology_evidence",
+        {"corpus": _bind_id(scope.corpus_id)},
+        where="corpus = $corpus AND (status = 'stale' OR source = NONE "
+        "OR revision = NONE OR revision.id = NONE)",
+    )
+
+
+async def read_snapshot_items(
+    snapshot_id: str, notebook_ids: Sequence[str] | None
+) -> dict[str, list[dict[str, Any]]]:
+    """Read one exact snapshot's ontology records under a live notebook scope."""
+    archive = await get_snapshot(snapshot_id)
+    corpus_id = _as_id(archive["corpus"])
+    scope = await resolve_scope(corpus_id, notebook_ids, include_bindings=False)
+
+    items = await _read_table(
+        "ontology_snapshot_item",
+        {"snapshot": _bind_id(_as_id(snapshot_id))},
+        where="snapshot = $snapshot",
+    )
+    grouped: dict[str, list[str]] = {}
+    for item in items:
+        grouped.setdefault(str(item.get("table_name")), []).append(
+            str(item.get("record_key"))
+        )
+
+    result: dict[str, list[dict[str, Any]]] = {}
+    allowed_sources = set(scope.sources)
+    allowed_assets = set(scope.assets)
+    for table, keys in sorted(grouped.items()):
+        if table not in KEY_FIELDS:
+            continue
+        rows: list[dict[str, Any]] = []
+        for key in keys:
+            row = await _read_one(*_split_id(key))
+            if row is None:
+                continue
+            source = row.get("source")
+            asset = row.get("asset")
+            if source is not None and _as_id(source) not in allowed_sources:
+                continue
+            if asset is not None and _as_id(asset) not in allowed_assets:
+                continue
+            rows.append(row)
+        result[table] = rows
+    return result
+
+
+#: Tables whose records are small enough to read whole by their key field.
+_KEY_PROJECTED = set()
+
+
+# --------------------------------------------------------------------------
+# Staging
+
+
+def _param(prefix: str, path: str, suffix: str = "") -> str:
+    """A query-parameter name no field name can be mistaken for.
+
+    The SurrealDB client rewrites occurrences of a parameter name inside the
+    query text, so a parameter called ``asset_key`` would replace the
+    ``asset_key:`` field names too. Every generated name is prefix-qualified.
+    """
+    cleaned = re.sub(r"[^A-Za-z0-9]", "", f"{suffix}{path}")
+    return f"{prefix}{cleaned}".rstrip("_")
+
+
+def _literal(value: Any) -> str:
+    """Render a staged value as SurrealQL.
+
+    Record writes are fully literal: in SurrealDB v2 a field written from a
+    query parameter inside ``CONTENT`` can be re-read as a partial record and
+    rejected by a SCHEMAFULL field, while literals are typed exactly as
+    written. Every value here has already been validated by
+    :func:`validate_staged_items`.
+    """
+    if value is None:
+        return "NONE"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return canonical_json(value)
+    if isinstance(value, Mapping):
+        if not value:
+            return "{}"
+        body = ", ".join(
+            f"{_field_name(str(name))}: {_literal(item)}"
+            for name, item in sorted(value.items(), key=lambda pair: str(pair[0]))
+        )
+        return "{" + body + "}"
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_literal(item) for item in value) + "]"
+    raise InvalidInputError(f"Unsupported value for SurrealQL: {type(value).__name__}")
+
+
+def _link_literal(table: str, identifier: str) -> str:
+    return f"type::thing({canonical_json(table)}, {canonical_json(identifier)})"
+
+
+def _write_statement(table: str, record: Mapping[str, Any], index: int) -> str:
+    """SurrealQL that upserts one staged record.
+
+    ``index`` is unused; the statements are independent.
+    """
+    del index
+    links = TABLE_LINKS[table]
+    assignments: list[str] = []
+    for name in sorted(record):
+        if name in _RESERVED_FIELDS:
+            continue
+        value = record[name]
+        if name in _LINK_ARRAYS and isinstance(value, (list, tuple)):
+            identities = []
+            for item in value:
+                link_table, link_ident = _split_id(_as_id(item))
+                identities.append(_link_literal(link_table, link_ident))
+            assignments.append(
+                f"{_field_name(name)}: [{', '.join(identities)}]"
+                if identities
+                else f"{_field_name(name)}: []"
+            )
+            continue
+        link = resolve_link_target(value)
+        if (
+            link is not None
+            and name not in _TEXT_LINKS
+            and (name not in links or links[name] == link[0])
+        ):
+            assignments.append(
+                f"{_field_name(name)}: {_link_literal(link[0], link[1])}"
+            )
+            continue
+        assignments.append(f"{_field_name(name)}: {_literal(value)}")
+    # MERGE, not CONTENT: CONTENT replaces the stored record, which drops the
+    # VALUE/DEFAULT fields (created/updated) and is rejected by SCHEMAFULL on
+    # replay. MERGE keeps them and makes a replay a no-op diff.
+    return (
+        f"UPSERT {_literal_id(record['key'])} MERGE {{ "
+        + ", ".join(assignments)
+        + " };"
+    )
+
+
+_SNAPSHOT_CREATE = (
+    "CREATE type::thing($_cs_type, $_cs_ident) SET "
+    "corpus = type::thing($_cc_type, $_cc_ident), "
+    "key = $_ckey, snapshot_key = $_ckey, kind = $_ckind, "
+    "status = 'staged', scope_sha256 = $_cscope_sha256, item_keys = [], "
+    "notebook_ids = array::map($_cscope_ids, |$nb| "
+    "type::thing('notebook', $nb)), "
+    "notebook_keys = $_ckeys, expected_item_count = $_cexpected, "
+    "staged_item_count = 0, batch_count = 0, binding_generation = 0, "
+    "parent_snapshot = IF $_cparent_ident = NONE THEN NONE ELSE "
+    "type::thing($_cparent_type, $_cparent_ident) END, "
+    "mapping_version = $_cmapping, shapes_version = $_cshapes, "
+    "baseline_kind = $_cbaseline_kind, "
+    "baseline_snapshot = IF $_cbaseline_ident = NONE THEN NONE ELSE "
+    "type::thing($_cbaseline_type, $_cbaseline_ident) END;"
+)
+
+
+@dataclass(frozen=True)
+class _SnapshotPlan:
+    corpus_id: str
+    snapshot_key: str
+    kind: str
+    scope: list[str]
+    scope_sha256: str
+    parent: str | None
+    baseline: str | None
+    mapping_version: str
+    shapes_version: str
+
+
+def _plan_snapshot(
+    *,
+    corpus_id: str,
+    kind: str,
+    notebook_ids: Sequence[str] | None,
+    parent_snapshot: str | None,
+    mapping_version: str,
+    shapes_version: str,
+    baseline_snapshot: str | None,
+) -> _SnapshotPlan:
+    parsed_corpus = parse_corpus_id(corpus_id)
+    scope = parse_scope(notebook_ids)
+    parent = parse_snapshot_id(parent_snapshot) if parent_snapshot else None
+    baseline = parse_snapshot_id(baseline_snapshot) if baseline_snapshot else None
+    scope_sha256 = sha256_text(canonical_json(scope))
+    # The key covers the corpus, kind, scope and versions but not the batch
+    # contents, so every batch of one import lands in the same snapshot.
+    snapshot_key = make_key(
+        "ontology_snapshot",
+        parsed_corpus,
+        normalise_snapshot_kind(kind),
+        scope_sha256,
+        parent,
+        mapping_version,
+        shapes_version,
+        baseline,
+    )
+    return _SnapshotPlan(
+        corpus_id=parsed_corpus,
+        snapshot_key=parse_snapshot_id(snapshot_key),
+        kind=normalise_snapshot_kind(kind),
+        scope=scope,
+        scope_sha256=scope_sha256,
+        parent=parent,
+        baseline=baseline,
+        mapping_version=mapping_version,
+        shapes_version=shapes_version,
+    )
+
+
+def _snapshot_create_variables(
+    plan: _SnapshotPlan, expected: int | None
+) -> dict[str, Any]:
+    """Parameters of :data:`_SNAPSHOT_CREATE`.
+
+    Every placeholder has a distinct name: repeating one truncates the
+    statement at the client's parameter handling.
+    """
+    parent_type, parent_ident = (
+        _split_id(plan.parent) if plan.parent else ("ontology_snapshot", None)
+    )
+    baseline_type, baseline_ident = (
+        _split_id(plan.baseline) if plan.baseline else ("ontology_snapshot", None)
+    )
+    return {
+        "_cs_type": "ontology_snapshot",
+        "_cs_ident": _split_id(plan.snapshot_key)[1],
+        "_ckey": plan.snapshot_key,
+        "_cc_type": "ontology_corpus",
+        "_cc_ident": _split_id(plan.corpus_id)[1],
+        "_ckind": plan.kind,
+        "_cscope_sha256": plan.scope_sha256,
+        "_ckeys": plan.scope,
+        "_cscope_ids": [_split_id(item)[1] for item in plan.scope],
+        "_cexpected": expected,
+        "_cparent_type": parent_type,
+        "_cparent_ident": parent_ident,
+        "_cmapping": plan.mapping_version,
+        "_cshapes": plan.shapes_version,
+        "_cbaseline_kind": "explicit" if plan.baseline else "derived_from_active",
+        "_cbaseline_type": baseline_type,
+        "_cbaseline_ident": baseline_ident,
+    }
+
+
+async def stage_batch(
+    corpus_id: str,
+    notebook_ids: Sequence[str] | None,
+    items: Iterable[StagedItem | Mapping[str, Any]],
+    *,
+    snapshot_id: str | None = None,
+    batch_index: int = 1,
+    kind: str = "staged",
+    parent_snapshot: str | None = None,
+    mapping_version: str = MAPPING_VERSION,
+    shapes_version: str = SHAPES_VERSION,
+    baseline_snapshot: str | None = None,
+    expected_item_count: int | None = None,
+) -> dict[str, Any]:
+    """Stage a bounded batch privately inside one snapshot.
+
+    The snapshot is created by ``batch_index == 1`` and every later batch
+    re-checks, inside its own transaction, that the snapshot is still
+    ``staged`` for the same corpus and scope; a snapshot published, failed or
+    cancelled in between cannot be extended. The whole batch commits together
+    or not at all, so a rejected item (for example a link to a source that was
+    deleted) leaves nothing behind.
+
+    Replaying a batch is idempotent: every item has a deterministic key, so a
+    replay upserts the same records and adds no duplicates.
+    """
+    parsed_corpus = parse_corpus_id(corpus_id)
+    await get_corpus(parsed_corpus)
+    if (
+        isinstance(batch_index, bool)
+        or not isinstance(batch_index, int)
+        or batch_index < 1
+    ):
+        raise InvalidInputError("batch_index must be a positive integer")
+    if expected_item_count is not None and (
+        isinstance(expected_item_count, bool)
+        or not isinstance(expected_item_count, int)
+        or expected_item_count < 0
+    ):
+        raise InvalidInputError("expected_item_count must be a non-negative integer")
+    prepared = validate_staged_items(
+        [
+            item if isinstance(item, StagedItem) else StagedItem(**item)
+            for item in items
+        ],
+        notebook_ids,
+    )
+    if len(prepared) > MAX_BATCH_ITEMS:
+        raise InvalidInputError(f"A batch may hold at most {MAX_BATCH_ITEMS} items")
+    normalised = [item.normalised() for item in prepared]
+    for record in normalised:
+        if record["corpus"] != parsed_corpus:
+            raise InvalidInputError(
+                "Every staged item must belong to the requested corpus"
+            )
+
+    # A source deleted between extraction and publication must not be
+    # re-linked: the batch is rejected as a whole instead of staging a
+    # citation that no longer resolves.
+    referenced_sources = {
+        _as_id(record.get("source"))
+        for record in normalised
+        if record.get("source") is not None
+    }
+    if referenced_sources:
+        known = set(await _read_ids("source"))
+        missing = sorted(referenced_sources - known)
+        if missing:
+            raise InvalidInputError(
+                "Cannot stage records linked to a source that no longer exists: "
+                + ", ".join(missing)
+            )
+
+    plan = _plan_snapshot(
+        corpus_id=parsed_corpus,
+        kind=kind,
+        notebook_ids=notebook_ids,
+        parent_snapshot=parent_snapshot,
+        mapping_version=mapping_version,
+        shapes_version=shapes_version,
+        baseline_snapshot=baseline_snapshot,
+    )
+    resolved_snapshot = (
+        parse_snapshot_id(snapshot_id) if snapshot_id else plan.snapshot_key
+    )
+    if resolved_snapshot != plan.snapshot_key:
+        plan = _SnapshotPlan(**{**plan.__dict__, "snapshot_key": resolved_snapshot})
+
+    existing = await _first(
+        "SELECT id, corpus, notebook_ids, status, expected_item_count "
+        "FROM ONLY type::thing($snapshot);",
+        {"snapshot": resolved_snapshot},
+    )
+
+    statements: list[str] = []
+    creating = not existing
+    if creating:
+        if batch_index != 1:
+            raise PublishConflict(
+                f"Snapshot {resolved_snapshot} does not exist; stage batch 1 first",
+                kind="snapshot_missing",
+                snapshot_id=resolved_snapshot,
+            )
+        # The snapshot row is created first: a CREATE inside the guarded block
+        # below cannot read query parameters (SurrealDB v2 resolves them
+        # before the block's LET bindings).
+        created, create_detail, returned = await _transaction(
+            _SNAPSHOT_CREATE, _snapshot_create_variables(plan, expected_item_count)
+        )
+        if not created:
+            if "already exists" in create_detail:
+                raise PublishConflict(
+                    f"Snapshot {resolved_snapshot} already exists with different state",
+                    kind="snapshot_exists",
+                    snapshot_id=resolved_snapshot,
+                )
+            raise DatabaseOperationError(
+                f"Could not stage snapshot {resolved_snapshot}: {create_detail}"
+            )
+    else:
+        assert existing is not None
+        if _as_id(existing.get("corpus")) != parsed_corpus:
+            raise InvalidInputError(
+                f"Snapshot {resolved_snapshot} belongs to another corpus"
+            )
+        if expected_item_count is not None:
+            statements.append(
+                "UPDATE ontology_snapshot SET "
+                f"expected_item_count = {int(expected_item_count)} "
+                f"WHERE id = {_literal_id(resolved_snapshot)} AND status = 'staged';"
+            )
+
+    item_keys: list[str] = []
+    for item, record in zip(prepared, normalised):
+        key = record["key"]
+        item_keys.append(key)
+        statements.append(_write_statement(item.table, record, 0))
+        # Item keys use the composed form so the identifier stays in the
+        # alphabet a SurrealQL ``table:key`` position accepts.
+        item_digest = sha256_text(canonical_json([resolved_snapshot, key]))[:40]
+        item_key = (
+            f"ontology_snapshot_item:{_split_id(resolved_snapshot)[1]}{item_digest}"
+        )
+        statements.append(
+            f"UPSERT {_literal_id(item_key)} MERGE {{ "
+            f"corpus: {_literal_id(parsed_corpus)}, "
+            f"snapshot: {_literal_id(resolved_snapshot)}, "
+            f"snapshot_key: {_literal(resolved_snapshot)}, "
+            f"item_key: {_literal(key)}, table_name: {_literal(item.table)}, "
+            f"record_key: {_literal(key)}, key: {_literal(item_key)}, "
+            "binding_generation: 0 };"
+        )
+    # The counters are their own statement after every item write.
+    statements.append(
+        _STAGE_COUNTERS.format(
+            target=_literal_id(resolved_snapshot), count=len(item_keys)
+        )
+    )
+    body = " ".join(statements)
+    state = await _snapshot_state(resolved_snapshot)
+    if not _snapshot_is_staged(
+        state,
+        corpus_id=parsed_corpus,
+        scope=plan.scope,
+        scope_sha256=plan.scope_sha256,
+        expected_count=expected_item_count if batch_index > 1 else None,
+    ):
+        raise PublishConflict(
+            f"Snapshot {resolved_snapshot} is no longer staged for this corpus "
+            "and scope",
+            kind="snapshot_not_staged",
+            snapshot_id=resolved_snapshot,
+        )
+    committed, detail, _ = await _transaction(
+        "BEGIN TRANSACTION; " + body + " COMMIT TRANSACTION;",
+        {},
+    )
+
+    if not committed:
+        raise PublishConflict(
+            f"Snapshot {resolved_snapshot} is no longer staged for this corpus "
+            f"and scope: {_conflict_detail(detail) or detail}",
+            kind="snapshot_not_staged",
+            snapshot_id=resolved_snapshot,
+        )
+
+    snapshot = await get_snapshot(resolved_snapshot)
+    return {
+        "snapshot_id": resolved_snapshot,
+        "corpus_id": parsed_corpus,
+        "created": creating,
+        "status": snapshot.get("status"),
+        "staged_item_count": int(snapshot.get("staged_item_count") or 0),
+        "batch_count": int(snapshot.get("batch_count") or 0),
+        "item_keys": item_keys,
+    }
+
+
+# --------------------------------------------------------------------------
+# Publication
+
+
+async def publish_snapshot(
+    corpus_id: str,
+    snapshot_id: str,
+    *,
+    notebook_ids: Sequence[str] | None,
+    expected_item_count: int,
+    expected_binding_generation: int,
+    expected_previous_snapshot: str | None = None,
+    baseline_snapshot: str | None = None,
+) -> PublicationResult:
+    """Atomically make one staged snapshot the corpus' active snapshot.
+
+    One transaction re-checks, under a full-table read:
+
+    * the corpus is active and its binding generation still equals the
+      caller's expectation, so a source deletion that invalidated a binding in
+      between rejects the publish;
+    * the snapshot is staged, belongs to the corpus and the scope, and was not
+      published or failed by an earlier transaction;
+    * the active pointer still equals ``expected_previous_snapshot``;
+    * the staged item count equals ``expected_item_count``.
+
+    When any check fails the transaction is cancelled, nothing changes and a
+    :class:`PublishConflict` names the reason. Two concurrent publishers of
+    one snapshot therefore produce exactly one winner; the loser leaves the
+    previous active snapshot in place.
+    """
+    parsed_corpus = parse_corpus_id(corpus_id)
+    parsed_snapshot = parse_snapshot_id(snapshot_id)
+    scope = parse_scope(notebook_ids)
+    for name, value in (
+        ("expected_item_count", expected_item_count),
+        ("expected_binding_generation", expected_binding_generation),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise InvalidInputError(f"{name} must be a non-negative integer")
+    previous = (
+        parse_snapshot_id(expected_previous_snapshot)
+        if expected_previous_snapshot
+        else None
+    )
+    baseline = parse_snapshot_id(baseline_snapshot) if baseline_snapshot else None
+
+    corpus_table, corpus_ident = _split_id(parsed_corpus)
+    snapshot_table, snapshot_ident = _split_id(parsed_snapshot)
+    variables: dict[str, Any] = {
+        "corpus_table": corpus_table,
+        "corpus_ident": corpus_ident,
+        "snapshot_table": snapshot_table,
+        "snapshot_ident": snapshot_ident,
+        "snapshot_key": parsed_snapshot,
+        "scope_keys": scope,
+        "scope_sha256": sha256_text(canonical_json(scope)),
+        "expected_count": expected_item_count,
+        "expected_generation": expected_binding_generation,
+        "previous_key": previous,
+        "baseline_key": baseline,
+        "baseline_kind": "derived" if baseline is None else "explicit",
+        "baseline_ref": _bind_id(baseline) if baseline is not None else None,
+    }
+
+    # Guards and writes are literals: on SurrealDB v2 a record-type field
+    # written from a bound parameter can fail schema validation, and a bound
+    # id inside a filter is not reliable either.
+    snapshot_literal = _literal_id(parsed_snapshot)
+    corpus_literal = _literal_id(parsed_corpus)
+
+    def check(condition: str, reason: str) -> str:
+        return f"IF NOT ({condition}) {{ THROW '{CONFLICT_MARKER}-{reason}'; }};"
+
+    # The compare-and-set checks are evaluated in Python from plain reads;
+    # the transaction only performs the writes, so a losing publisher writes
+    # nothing and the winner's state is exactly what it validated.
+    corpus_state = await _first(
+        "SELECT status, binding_generation, active_snapshot, "
+        "active_snapshot_id FROM ONLY type::thing($table, $ident);",
+        {
+            "table": _split_id(parsed_corpus)[0],
+            "ident": _split_id(parsed_corpus)[1],
+        },
+    )
+    staged_state = await _snapshot_state(parsed_snapshot)
+    problems: list[str] = []
+    if not corpus_state or corpus_state.get("status") != "active":
+        problems.append("corpus")
+    if int((corpus_state or {}).get("binding_generation") or 0) != (
+        expected_binding_generation
+    ):
+        problems.append("generation")
+    if previous is not None:
+        current_pointer = (corpus_state or {}).get("active_snapshot_id") or _as_id(
+            (corpus_state or {}).get("active_snapshot")
+        )
+        if (current_pointer or None) != previous:
+            problems.append("compare_and_set")
+    # The count is checked first: a snapshot whose item count does not
+    # validate is finished rather than left staged for a later publish.
+    staged_total = (
+        int(staged_state.get("staged_item_count") or 0)
+        if staged_state is not None
+        else 0
+    )
+    if expected_item_count is not None and staged_total != expected_item_count:
+        problems.append("item_count")
+    if not _snapshot_is_staged(
+        staged_state,
+        corpus_id=parsed_corpus,
+        scope=scope,
+        scope_sha256=sha256_text(canonical_json(scope)),
+    ):
+        problems.append("snapshot_not_staged")
+    if not scope:
+        problems.append("scope")
+    if problems:
+        kind = problems[0]
+        if kind == "item_count":
+            await _mark_failed(
+                parsed_snapshot,
+                "The staged item count does not match the published scope",
+                expected_item_count or 0,
+            )
+        if kind == "snapshot_not_staged":
+            raise PublishConflict(
+                f"Publishing {parsed_snapshot} failed: the snapshot is not "
+                "staged for this corpus and scope",
+                kind=kind,
+                snapshot_id=parsed_snapshot,
+            )
+        raise PublishConflict(
+            f"Publishing {parsed_snapshot} failed ({kind}): the corpus moved "
+            "since it was read",
+            kind=kind,
+            snapshot_id=parsed_snapshot,
+        )
+    body = " ".join(
+        [
+            f"UPDATE {corpus_literal} SET active_snapshot = {snapshot_literal}, "
+            f"active_snapshot_id = {canonical_json(parsed_snapshot)}, "
+            "snapshot_binding_generation = $expected_generation, "
+            "baseline_kind = $baseline_kind, "
+            "baseline_snapshot = $baseline_ref, "
+            "snapshot_ids = array::distinct(array::append(snapshot_ids OR [], "
+            f"{canonical_json(parsed_snapshot)}));",
+            f"UPDATE {snapshot_literal} SET status = 'published', "
+            "published_at = time::now(), failed_reason = NONE;",
+            "UPDATE ontology_snapshot SET status = 'superseded' "
+            f"WHERE corpus = {corpus_literal} "
+            f"AND status = 'published' AND id != {snapshot_literal};",
+        ]
+    )
+    variables["guard_scope"] = scope
+    variables["guard_scope_sha256"] = sha256_text(canonical_json(scope))
+    variables["guard_count"] = expected_item_count
+    committed, detail, _ = await _transaction(body, variables)
+    if not committed:
+        reason = _conflict_detail(detail) or detail
+        kind = _conflict_kind(reason)
+        if kind == "item_count":
+            await _mark_failed(parsed_snapshot, reason, expected_item_count)
+        raise PublishConflict(
+            f"Publishing {parsed_snapshot} failed ({kind}): "
+            f"{reason or 'compare-and-set rejected'}",
+            kind=kind,
+            snapshot_id=parsed_snapshot,
+        )
+
+    snapshot = await get_snapshot(parsed_snapshot)
+    parent = snapshot.get("parent_snapshot")
+    return PublicationResult(
+        corpus_id=parsed_corpus,
+        snapshot_id=parsed_snapshot,
+        previous_snapshot_id=_as_id(parent) if parent else None,
+        staged_item_count=int(snapshot.get("staged_item_count") or 0),
+        binding_generation=int(snapshot.get("binding_generation") or 0),
+    )
+
+
+async def _mark_failed(snapshot_id: str, reason: str, expected_item_count: int) -> None:
+    """Finish a snapshot whose item count did not validate.
+
+    A compare-and-set loser keeps its snapshot staged so the caller can
+    re-read the corpus and publish the same snapshot again; one that failed
+    validation is finished and cannot be published later. The condition is
+    evaluated here because this build drops a ``LET`` comparison inside a
+    transaction.
+    """
+    state = await _snapshot_state(snapshot_id)
+    if state is None or state.get("status") != "staged":
+        return
+    if int(state.get("staged_item_count") or 0) == expected_item_count:
+        return
+    await _execute(
+        "UPDATE " + _literal_id(snapshot_id) + " SET status = 'failed', "
+        "failed_reason = $reason;",
+        {"reason": str(reason)[:2000]},
+    )
+
+
+# --------------------------------------------------------------------------
+# Binding generation and deletion
+
+
+async def bump_binding_generation(corpus_id: str) -> int:
+    """Advance the binding generation so in-flight publishes lose the CAS."""
+    parsed = parse_corpus_id(corpus_id)
+    committed, detail, returned = await _transaction(
+        "BEGIN TRANSACTION; "
+        f"UPDATE {_literal_id(parsed)} "
+        "SET binding_generation = binding_generation + 1 "
+        "RETURN AFTER.binding_generation; "
+        "COMMIT TRANSACTION;",
+        {},
+    )
+    if not committed:
+        raise DatabaseOperationError(f"Could not advance binding generation: {detail}")
+    if isinstance(returned, dict):
+        return int(returned.get("binding_generation") or 0)
+    return await get_binding_generation(parsed)
+
+
+async def _bound_corpora(source_id: str) -> list[str]:
+    # Filtered in Python: a multi-term filter is not reliable on this build.
+    rows = await _execute("SELECT * FROM ontology_source_binding;", {}) or []
+    if isinstance(rows, dict):
+        rows = [rows]
+    return sorted(
+        {
+            _as_id(row.get("corpus"))
+            for row in rows
+            if isinstance(row, dict)
+            and row.get("status") == "active"
+            and _as_id(row.get("source")) == source_id
+        }
+    )
+
+
+async def invalidate_source_bindings(
+    source_id: str,
+    *,
+    reason: str,
+    max_attempts: int = DELETE_MAX_ATTEMPTS,
+) -> dict[str, Any]:
+    """Invalidate every binding and evidence link to a deleted or changed source.
+
+    Called by :meth:`Source.delete` before the source row is removed. It does
+    not raise for a source with no bindings, but it does raise when the
+    invalidation cannot be written, so a delete never reports success while a
+    citation still resolves.
+
+    Bindings stop counting toward scope at once, and the corpus binding
+    generation advances in the same transaction, so a publisher that validated
+    the old generation is rejected instead of publishing rows that pointed at
+    the deleted source.
+    """
+    parsed_source = parse_source_id(source_id)
+    corpora = await _bound_corpora(parsed_source)
+    invalidated = 0
+    for corpus in corpora:
+        for attempt in range(1, max_attempts + 1):
+            try:
+                committed, detail, _ = await _transaction(
+                    "BEGIN TRANSACTION; "
+                    "UPDATE ontology_source_binding SET status = 'invalidated', "
+                    "invalidated_reason = $reason, invalidated_at = time::now() "
+                    "WHERE source = $source AND corpus = $corpus "
+                    "AND status = 'active'; "
+                    "UPDATE ontology_evidence SET status = 'stale', "
+                    "invalidated_reason = $reason "
+                    "WHERE source = $source AND corpus = $corpus; "
+                    f"UPDATE {_literal_id(corpus)} "
+                    "SET binding_generation = binding_generation + 1; "
+                    "COMMIT TRANSACTION;",
+                    {
+                        "source": _bind_id(parsed_source),
+                        "corpus": _bind_id(corpus),
+                        "reason": str(reason)[:200],
+                    },
+                )
+            except Exception as exc:
+                if not _is_conflict(exc) or attempt == max_attempts:
+                    raise
+                await asyncio.sleep(DELETE_RETRY_DELAY_SECONDS * attempt)
+                continue
+            if committed:
+                invalidated += 1
+                break
+            if attempt == max_attempts:
+                raise DatabaseOperationError(
+                    f"Binding invalidation for {parsed_source} did not commit: {detail}"
+                )
+            await asyncio.sleep(DELETE_RETRY_DELAY_SECONDS * attempt)
+    return {"source": parsed_source, "corpora": corpora, "invalidated": invalidated}
+
+
+__all__ = [
+    "BASELINE_EXPLICIT_EMPTY",
+    "MAPPING_VERSION",
+    "MAX_BATCH_ITEMS",
+    "PublishConflict",
+    "SHAPES_VERSION",
+    "TABLE_LINKS",
+    "bump_binding_generation",
+    "create_corpus",
+    "get_active_snapshot_id",
+    "get_binding_generation",
+    "get_corpus",
+    "get_snapshot",
+    "invalidate_source_bindings",
+    "list_assets",
+    "list_assertions",
+    "list_evidence",
+    "list_extractions",
+    "list_gaps",
+    "list_passages",
+    "list_references",
+    "list_review_events",
+    "list_segments",
+    "list_spec_parts",
+    "parse_corpus_id",
+    "parse_scope",
+    "parse_snapshot_id",
+    "parse_source_id",
+    "publish_snapshot",
+    "read_snapshot_items",
+    "resolve_scope",
+    "stage_batch",
+    "stale_evidence",
+]

@@ -17,6 +17,7 @@ from open_notebook.exceptions import (
     NotFoundError,
     OpenNotebookError,
 )
+from open_notebook.ontology.repository import invalidate_source_bindings
 
 # Retry budget for SurrealDB transaction conflicts when deleting a source
 SOURCE_DELETE_MAX_ATTEMPTS = 3
@@ -701,6 +702,11 @@ class Source(ObjectModel):
         if self.id is None:
             raise InvalidInputError("Cannot delete object without an ID")
         source_id = ensure_record_id(self.id)
+        # Ontology citations must stop resolving before the row goes away:
+        # the bindings are invalidated and the corpus generation advances, so
+        # a publisher that validated the old state cannot publish against a
+        # deleted source.
+        await invalidate_source_bindings(str(self.id), reason="source_deleted")
         for attempt in range(1, SOURCE_DELETE_MAX_ATTEMPTS + 1):
             try:
                 await repo_query(
