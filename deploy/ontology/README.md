@@ -170,3 +170,13 @@ available through the internal-only production networks. Actual Compose
 loopback publishing, host-gateway behavior, and verifier execution remain
 authoritative only in Linux AMD64 CI; Darwin results prove the application and
 API/worker egress paths through the test helper, not host publishing.
+
+## Secret file ownership
+
+The application image runs as root under Docker Desktop but as an
+unprivileged `app` user on Linux runners, so the files behind
+`ONTOLOGY_*_FILE` must be readable by that user. Create them with `umask 077`
+for operators who run as the same user, or make them group/world readable
+(`chmod 0644`) when the container runs as another UID and the host directory is
+not shared. Never make the parent directory world-readable; restrict access by
+directory permissions or by running the container as the secret owner.

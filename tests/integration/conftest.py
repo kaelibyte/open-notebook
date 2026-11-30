@@ -260,7 +260,11 @@ def ontology_stack(host_http_server: int) -> Iterator[OntologyStack]:
         ):
             path = temporary_path / name
             path.write_text(secret_values.token_hex(32), encoding="utf-8")
-            path.chmod(0o600)
+            # The image runs as root on Docker Desktop but as an unprivileged
+            # user on Linux CI, so the fixture secrets must be readable by both.
+            # Production operators create their own secrets at 0400 and mount
+            # them for the same user the container runs as.
+            path.chmod(0o644)
             secret_files[name] = path
 
         environment.update(
