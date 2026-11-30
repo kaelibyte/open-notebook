@@ -571,3 +571,20 @@ def test_flag_first_commands_are_canonical_and_cannot_bypass_collision_checks(
             ],
             settings,
         )
+
+
+def test_nonzero_retained_run_enters_bounded_failed_lifecycle(tmp_path: Path):
+    binary = make_binary(tmp_path)
+
+    run = run_batch(
+        [{"command": "load", "args": ["missing.ttl"]}],
+        make_settings(binary, tmp_path),
+        retain=True,
+    )
+
+    assert run.exit_code == 1
+    assert run.closed is True
+    assert run.scratch_path.name.startswith("failed-")
+    assert run.scratch_path.is_dir()
+    run.cleanup()
+    assert not run.scratch_path.exists()

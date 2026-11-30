@@ -240,3 +240,70 @@ def test_real_api_rejects_unapproved_model_before_any_request(
     assert response.status_code == 422, response.text
     assert "approved local" in response.json()["detail"]
     assert len(ontology_stack.fixture_hits("unapproved")) == before
+
+
+def test_real_worker_generates_podcast_with_local_models(
+    runtime_seed: dict, api_client: httpx.Client, ontology_stack: OntologyStack
+):
+    speaker = _expect(
+        api_client.post(
+            "/api/speaker-profiles",
+            json={
+                "name": "Synthetic Runtime Host",
+                "voice_model": runtime_seed["tts_model"],
+                "speakers": [
+                    {
+                        "name": "Host",
+                        "voice_id": "synthetic-host",
+                        "backstory": "A local synthetic host",
+                        "personality": "Concise",
+                    }
+                ],
+            },
+        ),
+        200,
+    )
+    episode_profile = _expect(
+        api_client.post(
+            "/api/episode-profiles",
+            json={
+                "name": "Synthetic Runtime Episode",
+                "speaker_config": speaker["id"],
+                "outline_llm": runtime_seed["language_model"],
+                "transcript_llm": runtime_seed["language_model"],
+                "default_briefing": "Discuss the synthetic local requirement.",
+                "num_segments": 3,
+                "max_tokens": 2048,
+            },
+        ),
+        200,
+    )
+    before_model = len(ontology_stack.fixture_hits("model"))
+    job = _expect(
+        api_client.post(
+            "/api/podcasts/generate",
+            json={
+                "episode_profile": episode_profile["name"],
+                "speaker_profile": speaker["name"],
+                "episode_name": "Synthetic local podcast",
+                "notebook_id": runtime_seed["notebook_id"],
+                "content": "Protected workers use local models for every modality.",
+            },
+        ),
+        200,
+    )
+    deadline = time.monotonic() + 180
+    status = {}
+    while time.monotonic() < deadline:
+        status = _expect(api_client.get(f"/api/podcasts/jobs/{job['job_id']}"), 200)
+        if status.get("status") == "completed":
+            break
+        if status.get("status") in {"failed", "error"}:
+            raise AssertionError(f"Podcast job failed: {status}")
+        time.sleep(2)
+    assert status.get("status") == "completed", status
+
+    model_hits = ontology_stack.fixture_hits("model")[before_model:]
+    paths = [hit["path"] for hit in model_hits]
+    assert paths.count("/v1/chat/completions") >= 2
+    assert paths.count("/v1/audio/speech") >= 1

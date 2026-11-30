@@ -86,6 +86,27 @@ jobs:
       - name: Run mypy
         run: uv run python -m mypy .
 
+  ontology-deployment:
+    name: Ontology Deployment Config
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    steps:
+      - name: Checkout
+        uses: useblacksmith/checkout@v1 # v7.0.1
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Validate the resolved protected Compose model
+        run: uv run pytest tests/test_ontology_deployment_config.py -v
+
   frontend:
     name: Frontend Tests
     runs-on: blacksmith-4vcpu-ubuntu-2604

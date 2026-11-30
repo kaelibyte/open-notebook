@@ -1,0 +1,43 @@
+# TEST ONLY: Docker Desktop does not publish host ports on an internal-only
+# network. This adds a disposable loopback ingress for integration tests. It is
+# never part of the production deployment or its resolved-config validation.
+services:
+  darwin-loopback-ingress:
+    image: ${ONTOLOGY_FIXTURE_IMAGE:?set ONTOLOGY_FIXTURE_IMAGE}
+    command:
+      - python
+      - /opt/ontology/tcp_proxy.py
+      - "15055:api:5055"
+      - "18502:frontend:8502"
+    cap_drop:
+      - ALL
+    privileged: false
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - api
+      - frontend
+    networks:
+      - app
+      - darwin-test-ingress
+    ports:
+      - host_ip: 127.0.0.1
+        target: 15055
+        published: "${ONTOLOGY_API_PORT:-5055}"
+        protocol: tcp
+      - host_ip: 127.0.0.1
+        target: 18502
+        published: "${ONTOLOGY_UI_PORT:-8502}"
+        protocol: tcp
+    profiles: ["test"]
+    pull_policy: if_not_present
+    restart: "no"
+    volumes:
+      - type: bind
+        source: ../../scripts/ontology/tcp_proxy.py
+        target: /opt/ontology/tcp_proxy.py
+        read_only: true
+
+networks:
+  darwin-test-ingress:
+    internal: false

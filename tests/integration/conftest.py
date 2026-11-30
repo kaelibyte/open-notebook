@@ -5,6 +5,7 @@ import secrets as secret_values
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -19,6 +20,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = ROOT / "deploy/ontology/docker-compose.yml"
+DARWIN_TEST_COMPOSE = ROOT / "deploy/ontology/docker-compose.darwin-test.yml"
 ENV_EXAMPLE = ROOT / "deploy/ontology/.env.example"
 CONTAINER_PROBE = ROOT / "scripts/ontology/container_probe.py"
 DEFAULT_VERIFIER = ROOT / "deploy/ontology/open-ontologies-x86_64-unknown-linux-gnu"
@@ -89,6 +91,12 @@ class OntologyStack:
         timeout: int = 60,
         input_text: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
+        compose_files = [COMPOSE]
+        if sys.platform == "darwin":
+            compose_files.append(DARWIN_TEST_COMPOSE)
+        file_arguments = [
+            argument for path in compose_files for argument in ("-f", str(path))
+        ]
         result = _run(
             [
                 "docker",
@@ -97,8 +105,7 @@ class OntologyStack:
                 str(ENV_EXAMPLE),
                 "-p",
                 self.project,
-                "-f",
-                str(COMPOSE),
+                *file_arguments,
                 *args,
             ],
             env=self.env,
@@ -139,7 +146,13 @@ class OntologyStack:
 
     def down(self) -> None:
         self.compose(
-            "--profile", "test", "down", "-v", "--remove-orphans", check=False, timeout=90
+            "--profile",
+            "test",
+            "down",
+            "-v",
+            "--remove-orphans",
+            check=False,
+            timeout=90,
         )
 
     def network_probe(self, service: str, denied_urls: list[str]) -> dict:

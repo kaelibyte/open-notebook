@@ -3,9 +3,7 @@
 
 import argparse
 import json
-import struct
 import threading
-import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -13,6 +11,7 @@ HITS = []
 HITS_LOCK = threading.Lock()
 ROLE = "unknown"
 ARTIFACT_DIR = Path("/tmp/ontology-fixture-hits")
+MP3_PATH = Path("/opt/ontology/synthetic.mp3")
 
 
 def _record(request, body=b""):
@@ -40,18 +39,29 @@ def _chat_response(payload):
                 ],
             }
         )
-    elif (
-        "outline" in request_text
-        or "transcript" in request_text
-        or "podcast" in request_text
-    ):
+    elif "creating podcast transcripts" in request_text:
         content = json.dumps(
             {
-                "title": "Synthetic podcast",
-                "description": "A local synthetic episode",
+                "transcript": [
+                    {
+                        "speaker": "Host",
+                        "dialogue": f"This is synthetic local podcast turn {turn}.",
+                    }
+                    for turn in range(3)
+                ]
+            }
+        )
+    elif "creating podcast outlines" in request_text:
+        content = json.dumps(
+            {
                 "segments": [
-                    {"speaker": "Host", "text": "This is a synthetic local podcast."}
-                ],
+                    {
+                        "name": f"Synthetic segment {segment}",
+                        "description": "A local synthetic segment",
+                        "size": "short",
+                    }
+                    for segment in range(3)
+                ]
             }
         )
     return {
@@ -90,23 +100,6 @@ def _embedding_response(payload):
         "model": payload.get("model", "synthetic-embedding"),
         "usage": {"prompt_tokens": 1, "total_tokens": 1},
     }
-
-
-def _wav_bytes():
-    sample_rate = 8000
-    sample_count = 800
-    frames = b"".join(
-        struct.pack("<h", 1200 if (index // 20) % 2 else -1200)
-        for index in range(sample_count)
-    )
-    path = ARTIFACT_DIR / "speech.wav"
-    ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
-    with wave.open(str(path), "wb") as output:
-        output.setnchannels(1)
-        output.setsampwidth(2)
-        output.setframerate(sample_rate)
-        output.writeframes(frames)
-    return path.read_bytes()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -155,7 +148,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/v1/embeddings":
             self._send(200, _embedding_response(json.loads(body or b"{}")))
         elif self.path == "/v1/audio/speech":
-            self._send(200, _wav_bytes(), "audio/wav")
+            self._send(200, MP3_PATH.read_bytes(), "audio/mpeg")
         elif self.path == "/v1/audio/transcriptions":
             self._send(200, {"text": "Synthetic local transcription"})
         else:

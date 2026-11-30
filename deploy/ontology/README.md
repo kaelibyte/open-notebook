@@ -44,6 +44,14 @@ for remote access.
 | Static shell | `busybox:1.37.0-uclibc` | index `sha256:7aa3d3c53cc1ed823c6a5967ebaac87700a5b0766af45ff599dbca3506c8b072` |
 | Synthetic test services | `python:3.12-slim-trixie` | index `sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016` |
 
+Docker Desktop on macOS does not route connections from the host to
+containers behind `127.0.0.1` port mappings when every network is
+`internal: true`. The production file above stays strict (only internal
+networks); the integration suite therefore uses a separate, test-only
+Compose file that adds a loopback-only ingress proxy to the same internal
+networks and publishes no application port. Treat Compose loopback
+publishing as verified on Linux CI, not on Docker Desktop.
+
 The stable `1.15.1` and `v1-latest` Docker Hub app manifests exposed only Linux
 ARM64 when checked. The protected worker needs Linux AMD64 because Open
 Ontologies v2.1.0 has no Linux ARM64 release asset. The pinned `v1-dev` child
@@ -84,6 +92,14 @@ checker pin. The expected executable digest is also repeated in `.env.example`
 so the application can revalidate the exact mounted file. Do not use the macOS
 executable inside Docker on Apple Silicon; use the Linux AMD64 executable under
 Docker's AMD64 emulation.
+
+To run the pinned-binary integration test, set `OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_PATH`
+to that executable and, for the Linux-only certificate checker, download
+`oo-cert-x86_64-unknown-linux-gnu` into a Linux AMD64 container and set
+`OPEN_NOTEBOOK_ONTOLOGY_TEST_OO_CERT` to its in-container path; set
+`OPEN_NOTEBOOK_ONTOLOGY_TEST_SHASUMS` to the release `SHASUMS.txt`. Without the
+executable the test skips with a reason; the dedicated CI job fails instead of
+skipping.
 
 ## Start
 
@@ -142,5 +158,15 @@ probes run in both the API and worker network namespaces and real API/worker
 operations provide process-level application coverage; an `exec` probe alone
 is not described as process-level proof. A non-internal Internet control keeps
 negative egress checks from passing merely because the CI host is offline.
-Linux AMD64 CI is authoritative for host-gateway behavior and verifier
-execution; Docker Desktop on macOS can differ.
+
+Docker Desktop does not publish host ports when every attached network is
+internal. On Darwin only, the integration fixture therefore adds
+`docker-compose.darwin-test.yml`: a disposable `darwin-loopback-ingress`
+container joins the internal `app` network and a separate **test-only**
+non-internal ingress network, with API/UI bound to loopback. The helper has no
+secrets and does not change API/worker networks or the production Compose
+model. Direct base-stack API/UI access from a Docker Desktop host is not
+available through the internal-only production networks. Actual Compose
+loopback publishing, host-gateway behavior, and verifier execution remain
+authoritative only in Linux AMD64 CI; Darwin results prove the application and
+API/worker egress paths through the test helper, not host publishing.

@@ -21,6 +21,7 @@ def _ordinary_network_control(
             CONTAINER_PROBE.read_text(encoding="utf-8"),
             url,
             "",
+            "30",
         ]
     )
     result = _run(command, env=stack.env, timeout=45)
@@ -105,8 +106,11 @@ def test_running_containers_have_no_host_or_wildcard_networking(
         host_config = container["HostConfig"]
         assert host_config["NetworkMode"] != "host", name
         assert not host_config["Privileged"], name
+        allowed_ports = {"5055/", "8502/"}
+        if "darwin-loopback-ingress" in name:
+            allowed_ports = {"15055/", "18502/"}
         for port, bindings in (host_config.get("PortBindings") or {}).items():
-            if port.startswith("5055/") or port.startswith("8502/"):
+            if any(port.startswith(prefix) for prefix in allowed_ports):
                 assert bindings
                 assert all(binding["HostIp"] == "127.0.0.1" for binding in bindings), (
                     name

@@ -203,6 +203,10 @@ services:
         source: ./fixtures/synthetic_service.py
         target: /opt/ontology/synthetic_service.py
         read_only: true
+      - type: bind
+        source: ./fixtures/synthetic.mp3
+        target: /opt/ontology/synthetic.mp3
+        read_only: true
 
   embedding:
     <<: *container-security
@@ -219,6 +223,10 @@ services:
       - type: bind
         source: ./fixtures/synthetic_service.py
         target: /opt/ontology/synthetic_service.py
+        read_only: true
+      - type: bind
+        source: ./fixtures/synthetic.mp3
+        target: /opt/ontology/synthetic.mp3
         read_only: true
 
   parser:
@@ -237,6 +245,10 @@ services:
         source: ./fixtures/synthetic_service.py
         target: /opt/ontology/synthetic_service.py
         read_only: true
+      - type: bind
+        source: ./fixtures/synthetic.mp3
+        target: /opt/ontology/synthetic.mp3
+        read_only: true
 
   unapproved:
     <<: *container-security
@@ -253,6 +265,10 @@ services:
       - type: bind
         source: ./fixtures/synthetic_service.py
         target: /opt/ontology/synthetic_service.py
+        read_only: true
+      - type: bind
+        source: ./fixtures/synthetic.mp3
+        target: /opt/ontology/synthetic.mp3
         read_only: true
 
 networks:

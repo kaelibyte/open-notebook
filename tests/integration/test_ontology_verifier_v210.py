@@ -19,6 +19,7 @@ import pytest
 
 from open_notebook.ontology.config import OntologySettings
 from open_notebook.ontology.verifier import (
+    VerifierProvenance,
     preflight_verifier,
     retain_artifacts,
     run_batch,
@@ -130,7 +131,11 @@ def _record(run, command: str) -> dict:
     )
 
 
-def _candidate_certificate(tmp_path: Path, settings: OntologySettings):
+def _candidate_certificate(
+    tmp_path: Path,
+    settings: OntologySettings,
+    provenance: VerifierProvenance | None = None,
+):
     run = run_batch(
         [
             {"command": "load", "args": ["candidate.ttl"]},
@@ -142,6 +147,7 @@ def _candidate_certificate(tmp_path: Path, settings: OntologySettings):
         ],
         settings,
         input_files={"candidate.ttl": CANDIDATE},
+        provenance=provenance,
     )
     assert run.exit_code == 0
     destination = tmp_path / "retained-candidate"
@@ -200,6 +206,43 @@ def test_real_v210_four_shapes_closures_and_handoff(tmp_path: Path):
     )
     plan.close()
 
+    flag_first = run_batch(
+        [
+            {"command": "load", "args": ["base.ttl"]},
+            {"command": "save", "args": ["--format", "ntriples", "flag-first.nt"]},
+            {"command": "plan", "args": ["--no-conservativity", "candidate.ttl"]},
+            {
+                "command": "convert",
+                "args": ["--to", "ntriples", "--output", "converted.nt", "base.ttl"],
+            },
+        ],
+        settings,
+        input_files={"base.ttl": BASE, "candidate.ttl": CANDIDATE},
+    )
+    assert flag_first.exit_code == 0
+    assert _record(flag_first, "save")["path"] == "flag-first.nt"
+    assert (flag_first.scratch_path / "flag-first.nt").is_file()
+    assert (flag_first.scratch_path / "converted.nt").is_file()
+    assert not (flag_first.scratch_path / "--format").exists()
+    assert _record(flag_first, "plan")["conservativity"]["ran"] is False
+    flag_first.close()
+
+    verified_flag_first = run_batch(
+        [
+            {"command": "load", "args": ["candidate.ttl"]},
+            {"command": "shacl", "args": ["--verified", "shapes.ttl"]},
+        ],
+        settings,
+        input_files={"candidate.ttl": CANDIDATE, "shapes.ttl": SHAPES},
+    )
+    verified_result = _record(verified_flag_first, "shacl")
+    if verified_flag_first.exit_code == 0:
+        assert verified_result["conforms"] is True
+    else:
+        assert verified_result["verified"] is False
+        assert "oo-shacl" in verified_result["error"]
+    verified_flag_first.close()
+
     passing = run_batch(
         [
             {"command": "load", "args": ["candidate.ttl"]},
@@ -247,7 +290,18 @@ def test_real_v210_four_shapes_closures_and_handoff(tmp_path: Path):
     assert base_manifest["profile"] == "owl-rl"
     base.close()
 
-    candidate, retained, manifest = _candidate_certificate(tmp_path, settings)
+    provenance = VerifierProvenance(
+        input_snapshot_ids=("snapshot:base", "snapshot:candidate"),
+        input_export_digests={
+            "base": hashlib.sha256(BASE.encode()).hexdigest(),
+            "candidate": hashlib.sha256(CANDIDATE.encode()).hexdigest(),
+        },
+        shapes_version="shapes-v1",
+        mapping_version="mapping-v1",
+    )
+    candidate, retained, manifest = _candidate_certificate(
+        tmp_path, settings, provenance
+    )
     reason = _record(candidate, "reason")
     assert reason["fixpoint_reached"] is True
     assert reason["inferred_count"] >= 1
@@ -255,6 +309,15 @@ def test_real_v210_four_shapes_closures_and_handoff(tmp_path: Path):
     assert manifest["tool_version"] == "2.1.0"
     assert manifest["tool_sha256"] == LOCK["assets"][_host_platform()]["sha256"]
     assert manifest["profile"] == "owl-rl"
+    assert manifest["provenance"] == {
+        "input_snapshot_ids": ["snapshot:base", "snapshot:candidate"],
+        "input_export_digests": {
+            "base": hashlib.sha256(BASE.encode()).hexdigest(),
+            "candidate": hashlib.sha256(CANDIDATE.encode()).hexdigest(),
+        },
+        "shapes_version": "shapes-v1",
+        "mapping_version": "mapping-v1",
+    }
     assert str(candidate.scratch_path) not in json.dumps(manifest)
     asserted = retained / "cert/asserted.tsv"
     assert (

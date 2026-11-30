@@ -580,7 +580,9 @@ def _parse_arguments(name: str, args: list[str]) -> list[str]:
         if profile not in {"rdfs", "owl-rl", "owl-rl-ext", "owl-dl"}:
             raise ConfigurationError("Verifier reasoning profile is not supported")
         if profile == "owl-dl" and "--certificate" in result:
-            raise ConfigurationError("Verifier owl-dl cannot emit a derivation certificate")
+            raise ConfigurationError(
+                "Verifier owl-dl cannot emit a derivation certificate"
+            )
     if name == "convert" and "--to" not in result:
         raise ConfigurationError("Verifier convert requires --to")
     return result
@@ -748,6 +750,8 @@ def _finish_failed_run(run_dir: Path, root: Path, retain: bool) -> Path:
         shutil.rmtree(run_dir, ignore_errors=True)
         return run_dir
     failed_path = root / f"failed-{run_dir.name.removeprefix('run-')}"
+    if failed_path.exists():
+        failed_path = root / f"{failed_path.name}-{time.time_ns()}"
     run_dir.rename(failed_path)
     _prune_failed_runs(root)
     return failed_path
@@ -832,17 +836,18 @@ def _artifact_source(run_dir: Path, relative: str) -> Path:
     return source
 
 
-def retain_artifacts(
+def _commit_artifacts(
     run: VerifierRun,
     destination: Path,
     names: Iterable[str],
 ) -> dict[str, Any]:
-    if run.closed:
-        raise ConfigurationError("Verifier run is closed")
     if isinstance(names, (str, bytes)):
         raise ConfigurationError("Verifier artifact names must be a sequence")
+    provenance = run.provenance.as_manifest()
     run_dir = run.scratch_path.resolve()
     destination_path = Path(destination).expanduser()
+    if destination_path.is_symlink():
+        raise ConfigurationError("Verifier artifact destination may not be a symlink")
     try:
         resolved_destination = destination_path.resolve(strict=False)
     except OSError as exc:
@@ -853,6 +858,8 @@ def retain_artifacts(
         raise ConfigurationError(
             "Verifier artifact destination must be outside scratch"
         )
+    if resolved_destination.exists() or resolved_destination.is_symlink():
+        raise ConfigurationError("Verifier artifact destination already exists")
 
     normalized_names: list[str] = []
     sources: list[tuple[str, Path, int, str]] = []
@@ -863,48 +870,67 @@ def retain_artifacts(
         normalized_names.append(relative)
         source = _artifact_source(run_dir, relative)
         sources.append((relative, source, source.stat().st_size, _sha256_file(source)))
+    if not sources:
+        raise ConfigurationError("Verifier handoff requires at least one artifact")
 
+    staging: Path | None = None
     try:
-        resolved_destination.mkdir(parents=True, exist_ok=True, mode=0o700)
-    except OSError as exc:
-        raise ConfigurationError(
-            "Verifier artifact destination is unavailable"
-        ) from exc
-
-    artifacts: list[dict[str, Any]] = []
-    for relative, source, size, expected_digest in sources:
-        target = resolved_destination / relative
-        try:
+        resolved_destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        staging = Path(
+            tempfile.mkdtemp(
+                prefix=".ontology-handoff-", dir=resolved_destination.parent
+            )
+        )
+        staging.chmod(0o700)
+        artifacts: list[dict[str, Any]] = []
+        for relative, source, size, expected_digest in sources:
+            target = _resolve_beneath(staging, relative)
             target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             with source.open("rb") as source_stream, target.open("xb") as target_stream:
                 shutil.copyfileobj(source_stream, target_stream)
-        except FileExistsError as exc:
-            raise ConfigurationError(
-                "Verifier artifact destination already exists"
-            ) from exc
-        except OSError as exc:
-            try:
-                target.unlink(missing_ok=True)
-            except OSError:
-                pass
-            raise ConfigurationError("Verifier artifact could not be copied") from exc
-        if target.stat().st_size != size or _sha256_file(target) != expected_digest:
-            target.unlink(missing_ok=True)
-            raise ConfigurationError(
-                "Verifier artifact copy failed digest verification"
+            if target.stat().st_size != size or _sha256_file(target) != expected_digest:
+                raise ConfigurationError(
+                    "Verifier artifact copy failed digest verification"
+                )
+            artifacts.append(
+                {"name": relative, "size": size, "sha256": expected_digest}
             )
-        artifacts.append(
-            {
-                "name": relative,
-                "size": size,
-                "sha256": expected_digest,
-            }
-        )
+        if resolved_destination.exists() or resolved_destination.is_symlink():
+            raise ConfigurationError("Verifier artifact destination already exists")
+        os.replace(staging, resolved_destination)
+        staging = None
+    except ConfigurationError:
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
+        raise
+    except OSError as exc:
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
+        raise ConfigurationError(
+            "Verifier artifact handoff could not be committed"
+        ) from exc
 
     return {
         "tool_version": run.tool_version,
         "tool_sha256": run.tool_sha256,
         "profile": run.profile,
-        "provenance": run.provenance.as_manifest(),
+        "provenance": provenance,
         "artifacts": artifacts,
     }
+
+
+def retain_artifacts(
+    run: VerifierRun,
+    destination: Path,
+    names: Iterable[str],
+) -> dict[str, Any]:
+    if run.closed:
+        raise ConfigurationError("Verifier run is closed")
+    try:
+        return _commit_artifacts(run, destination, names)
+    except ConfigurationError:
+        _fail_run(run)
+        raise
+    except OSError as exc:
+        _fail_run(run)
+        raise ConfigurationError("Verifier artifact handoff failed") from exc
