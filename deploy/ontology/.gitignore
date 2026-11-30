@@ -1,0 +1,5 @@
+.env
+secrets/
+open-ontologies-*
+oo-cert-*
+__pycache__/

@@ -1,0 +1,71 @@
+# TEST ONLY: Docker does not publish host ports for containers attached only to
+# internal networks (Docker Desktop, and Linux CI daemons). This adds a
+# disposable loopback ingress for integration tests. It joins the internal app
+# network plus its own non-internal network; it never reaches the host's other
+# services because that network is created with the isolated gateway mode. It
+# is never part of the production deployment or its resolved-config validation.
+services:
+  # The published bindings move to the ingress so exactly one address serves
+  # the API and the UI, and the app containers keep no host port at all.
+  # !reset is required: a plain empty list lets Compose keep the inherited
+  # bindings from the base file.
+  api:
+    ports: !reset []
+  frontend:
+    ports: !reset []
+  darwin-loopback-ingress:
+    image: ${ONTOLOGY_FIXTURE_IMAGE:?set ONTOLOGY_FIXTURE_IMAGE}
+    command:
+      - python
+      - /opt/ontology/tcp_proxy.py
+      - "15055:api:5055"
+      - "18502:frontend:8502"
+    cap_drop:
+      - ALL
+    privileged: false
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      - api
+      - frontend
+    networks:
+      - app
+      - darwin-test-ingress
+    ports:
+      - host_ip: 127.0.0.1
+        target: 15055
+        published: "${ONTOLOGY_API_PORT:-5055}"
+        protocol: tcp
+      - host_ip: 127.0.0.1
+        target: 18502
+        published: "${ONTOLOGY_UI_PORT:-8502}"
+        protocol: tcp
+    profiles: ["test"]
+    pull_policy: if_not_present
+    restart: "no"
+    volumes:
+      - type: bind
+        source: ../../scripts/ontology/tcp_proxy.py
+        target: /opt/ontology/tcp_proxy.py
+        read_only: true
+
+networks:
+  darwin-test-ingress:
+    internal: false
+  # Docker's default internal bridge still forwards to host services that
+  # listen on the bridge address (172.18.0.1 and friends). The isolated gateway
+  # mode removes that route, so API and worker reach nothing on the host except
+  # what the fixtures provide. Declared here, before the first `up`, because a
+  # network that already exists is never recreated with new options.
+  app:
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+  database:
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+  endpoints:
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated

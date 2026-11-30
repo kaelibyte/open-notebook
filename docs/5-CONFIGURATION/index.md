@@ -79,6 +79,10 @@ The browser finds the API automatically at `<the host you opened>:5055`. Set `AP
 
 Set `OPEN_NOTEBOOK_PASSWORD` for anything reachable beyond your own machine. With the shipped compose file, put it in `.env`. Without it, authentication is off. See [Security](security.md).
 
+### Ontology mode (opt-in)
+
+Ontology mode is off by default and only registers its API when both the feature flag and an app password are set. A protected installation additionally needs a separate operator identity and credential, approved local model/embedding/parser endpoints, and a digest-pinned Open Ontologies executable for publication. Start with [Ontology mode](ontology.md).
+
 ---
 
 ## Configuration pages

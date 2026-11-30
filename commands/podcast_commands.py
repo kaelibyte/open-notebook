@@ -9,6 +9,8 @@ from surreal_commands import CommandInput, CommandOutput, command
 from open_notebook.ai.models import DefaultModels
 from open_notebook.config import PODCASTS_FOLDER
 from open_notebook.database.repository import ensure_record_id, repo_query
+from open_notebook.exceptions import ConfigurationError
+from open_notebook.ontology.config import get_ontology_settings
 from open_notebook.podcasts.audio_paths import to_relative_audio_path
 from open_notebook.podcasts.models import (
     EpisodeProfile,
@@ -23,6 +25,15 @@ try:
 except ImportError as e:
     logger.error(f"Failed to import podcast_creator: {e}")
     raise ValueError("podcast_creator library not available")
+
+
+def _ontology_policy_rejection(error: Exception) -> bool:
+    """Whether a resolution failure is the local-only policy refusing a model.
+
+    In ontology mode such a rejection is permanent and must fail the job.
+    Feature-off resolution failures keep the existing pruning behavior.
+    """
+    return isinstance(error, ConfigurationError) and get_ontology_settings().enabled
 
 
 def build_episode_output_dir(
@@ -233,21 +244,24 @@ async def generate_podcast_command(
         )
 
         # 3. Resolve model configs with credentials
-        (
-            outline_provider,
-            outline_model_name,
-            outline_config,
-        ) = await episode_profile.resolve_outline_config()
-        (
-            transcript_provider,
-            transcript_model_name,
-            transcript_config,
-        ) = await episode_profile.resolve_transcript_config()
-        (
-            tts_provider,
-            tts_model_name,
-            tts_config,
-        ) = await _resolve_model_config(voice_model_id)
+        try:
+            (
+                outline_provider,
+                outline_model_name,
+                outline_config,
+            ) = await episode_profile.resolve_outline_config()
+            (
+                transcript_provider,
+                transcript_model_name,
+                transcript_config,
+            ) = await episode_profile.resolve_transcript_config()
+            (
+                tts_provider,
+                tts_model_name,
+                tts_config,
+            ) = await _resolve_model_config(voice_model_id)
+        except ConfigurationError:
+            raise
 
         logger.info(
             f"Resolved models - outline: {outline_provider}/{outline_model_name}, "
@@ -321,6 +335,8 @@ async def generate_podcast_command(
                     ep_dict["transcript_model"] = model
                     ep_dict["transcript_config"] = conf
             except Exception as e:
+                if _ontology_policy_rejection(e):
+                    raise
                 logger.warning(
                     f"Failed to resolve models for episode profile '{ep_name}', "
                     f"removing from config to prevent validation errors: {e}"
@@ -367,6 +383,8 @@ async def generate_podcast_command(
                 sp_dict["tts_model"] = model
                 sp_dict["tts_config"] = dict(conf)
             except Exception as e:
+                if _ontology_policy_rejection(e):
+                    raise
                 logger.warning(
                     f"Failed to resolve TTS for speaker profile '{sp_name}', "
                     f"removing from config to prevent validation errors: {e}"
@@ -385,6 +403,8 @@ async def generate_podcast_command(
                         speaker["tts_model"] = model
                         speaker["tts_config"] = conf
                     except Exception as e:
+                        if _ontology_policy_rejection(e):
+                            raise
                         logger.warning(
                             f"Failed to resolve per-speaker TTS for '{speaker.get('name')}': {e}"
                         )
@@ -475,6 +495,13 @@ async def generate_podcast_command(
             else None,
             processing_time=processing_time,
         )
+
+    except ConfigurationError as e:
+        # A local-only policy rejection must stay typed: the retry blocklist
+        # includes ConfigurationError, so the job fails permanently instead of
+        # being wrapped in a retryable RuntimeError.
+        logger.error(f"Podcast generation rejected: {e}")
+        raise
 
     except ValueError as e:
         # ValueError is the command layer's "permanent failure, do not retry"

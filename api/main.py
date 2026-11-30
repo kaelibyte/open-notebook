@@ -56,6 +56,7 @@ from api.routers import (
     transformations,
 )
 from api.routers import commands as commands_router
+from api.routers.ontology import include_ontology_router
 from open_notebook.database.async_migrate import AsyncMigrationManager
 from open_notebook.exceptions import (
     AuthenticationError,
@@ -266,6 +267,17 @@ async def lifespan(app: FastAPI):
         logger.exception(e)
         # Fail fast - don't start the API with an outdated database schema
         raise RuntimeError(f"Failed to run database migrations: {str(e)}") from e
+
+    from open_notebook.ontology.config import get_ontology_settings
+
+    if get_ontology_settings().enabled:
+        from open_notebook.ontology.readiness import (
+            log_startup_readiness,
+            preflight_verifier_on_startup,
+        )
+
+        await preflight_verifier_on_startup()
+        await log_startup_readiness()
 
     logger.success("API initialization completed successfully")
 
@@ -483,6 +495,9 @@ app.include_router(credentials.router, prefix="/api", tags=["credentials"])
 app.include_router(providers.router, prefix="/api", tags=["providers"])
 app.include_router(capabilities.router, prefix="/api", tags=["capabilities"])
 app.include_router(languages.router, prefix="/api", tags=["languages"])
+
+if include_ontology_router(app):
+    logger.info("Ontology API enabled")
 
 
 @app.get("/")

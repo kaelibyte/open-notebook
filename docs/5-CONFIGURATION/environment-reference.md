@@ -58,6 +58,28 @@ Variables read by the frontend (`API_URL`, `INTERNAL_API_URL`, `NEXT_PUBLIC_*`, 
 
 ---
 
+## Ontology mode (opt-in)
+
+These variables activate an opt-in Requirements capability for a protected local deployment. The feature is absent unless `OPEN_NOTEBOOK_ONTOLOGY_ENABLED` is a true value **and** `OPEN_NOTEBOOK_PASSWORD` (or its `_FILE` variant) is set. See [Ontology mode](ontology.md) for activation, operator authentication, readiness, deployment and troubleshooting.
+
+| Variable | Default | Read by | Description |
+|----------|---------|---------|-------------|
+| `OPEN_NOTEBOOK_ONTOLOGY_ENABLED` | `false` | API + Worker | Enables ontology mode. True values are `1`, `true`, `yes` and `on`, case-insensitive. Any other non-false value records `enabled_flag` as a configuration error and leaves the feature disabled. Restart the API and the worker after changing it |
+| `OPEN_NOTEBOOK_ONTOLOGY_OPERATOR_ID` | none | API | Server-side operator identity written to operator mutations. It is never read from a request. Required for import, review and publication |
+| `OPEN_NOTEBOOK_ONTOLOGY_OPERATOR_TOKEN` | none | API | Separate operator credential, sent as `X-Open-Notebook-Operator-Token`. The app password alone cannot perform operator mutations. Never return or log this value |
+| `OPEN_NOTEBOOK_ONTOLOGY_OPERATOR_TOKEN_FILE` | none | API | Path to a file holding the operator credential (Docker secrets). Checked before `OPEN_NOTEBOOK_ONTOLOGY_OPERATOR_TOKEN` |
+| `OPEN_NOTEBOOK_ONTOLOGY_MODEL_ENDPOINTS` | none | API + Worker | Comma-separated approved origins for language, vision, speech-to-text and text-to-speech traffic, for example `http://model:11434`. Matching is exact on scheme, host and port, plus a segment-boundary path prefix. No wildcard hosts |
+| `OPEN_NOTEBOOK_ONTOLOGY_EMBEDDING_ENDPOINTS` | none | API + Worker | Comma-separated approved origins for embedding traffic, for example `http://embedding:8080` |
+| `OPEN_NOTEBOOK_ONTOLOGY_PARSER_ENDPOINTS` | none | API + Worker | Comma-separated approved origins for an HTTP parser only. In-process `marker`, `simple` and `docling` need no parser origin; a remote Crawl4AI endpoint must match this list |
+| `OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_PATH` | none | API + Worker | Absolute path to the pinned Open Ontologies executable. Required for publication readiness |
+| `OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_SHA256` | none | API + Worker | Expected SHA-256 of that exact file. Required for publication readiness; a mismatch fails the digest check |
+| `OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_VERSION` | none | API + Worker | Optional expected version, for example `2.1.0`. When set, the executable's reported version must match |
+| `OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_SCRATCH_ROOT` | `./data/ontology/verifier-runs` | API + Worker | Parent for fresh, private per-run verifier directories. Runs are disposable and never the source of record |
+
+The three endpoint lists are roles, not synonyms. A model origin does not authorize embedding or parser traffic. The API and worker read the same variables, so there is no separate worker allowlist to drift.
+
+---
+
 ## Database (SurrealDB)
 
 Set all five `SURREAL_*` variables explicitly, as the shipped compose file does. Namespace and database default to `open_notebook` in the API and the job queue (the surreal-commands library) alike. The user and password defaults still differ between the two (see the table), so with those unset sign-in fails.

@@ -15,6 +15,7 @@ from open_notebook.ai.connection_tester import normalize_anthropic_compatible_ba
 from open_notebook.database.repository import ensure_record_id, repo_query
 from open_notebook.domain.base import ObjectModel, RecordModel
 from open_notebook.exceptions import ConfigurationError
+from open_notebook.ontology.local_only import guard_model_record
 from open_notebook.utils.url_validation import validate_url
 
 ModelType = Union[LanguageModel, EmbeddingModel, SpeechToTextModel, TextToSpeechModel]
@@ -220,40 +221,7 @@ class ModelManager:
         ]:
             raise ConfigurationError(f"Invalid model type: {model.type}")
 
-        # Build config from credential if linked, otherwise fall back to env vars
-        config: dict = {}
-        if model.credential:
-            credential = await model.get_credential_obj()
-            if credential:
-                config = credential.to_esperanto_config()
-                if model.provider != "anthropic_compatible":
-                    await _revalidate_config_urls(config, model.provider)
-                logger.debug(
-                    f"Using credential '{credential.name}' for model {model.name}"
-                )
-            else:
-                logger.warning(
-                    f"Model {model.id} has credential {model.credential} but it could not be loaded. "
-                    f"Falling back to env vars."
-                )
-                # Fall back to env var provisioning
-                from open_notebook.ai.key_provider import provision_provider_keys
-
-                await provision_provider_keys(model.provider)
-        else:
-            # No credential linked - use env var fallback
-            from open_notebook.ai.key_provider import provision_provider_keys
-
-            await provision_provider_keys(model.provider)
-
-        if model.provider == "anthropic_compatible":
-            provider, config = await resolve_anthropic_compatible_config(
-                config, **kwargs
-            )
-        else:
-            config.update(kwargs)
-            # DB stores underscores but Esperanto expects hyphens.
-            provider = model.provider.replace("_", "-")
+        provider, config = await guard_model_record(model, **kwargs)
 
         # Create model based on type (Esperanto will cache the instance)
         if model.type == "language":

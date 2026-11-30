@@ -17,6 +17,8 @@ async def _resolve_model_config(
     and per-speaker TTS overrides. Optionally passes through a max_tokens override.
     """
     from open_notebook.ai.models import Model, resolve_anthropic_compatible_config
+    from open_notebook.ontology.config import get_ontology_settings
+    from open_notebook.ontology.local_only import guard_resolved_model
 
     model = await Model.get(model_id)
     config: dict = {}
@@ -31,6 +33,11 @@ async def _resolve_model_config(
     provider = model.provider
     if provider == "anthropic_compatible":
         provider, config = await resolve_anthropic_compatible_config(config)
+    # Guard the record's real provider and modality before podcast-creator
+    # constructs the client. In ontology mode a rejection must not be turned
+    # into a discarded profile by the caller.
+    if get_ontology_settings().enabled:
+        guard_resolved_model(model.provider, model.type, config)
     if max_tokens is not None:
         config = {**config, "max_tokens": max_tokens}
     return (provider, model.name, config)

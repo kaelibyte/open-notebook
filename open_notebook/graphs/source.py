@@ -1,5 +1,7 @@
+import asyncio
 import operator
 import os
+from inspect import isawaitable
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
@@ -22,7 +24,11 @@ from open_notebook.domain.notebook import (
     is_replaceable_source_title,
 )
 from open_notebook.domain.transformation import Transformation
+from open_notebook.exceptions import ConfigurationError
 from open_notebook.graphs.transformation import graph as transform_graph
+from open_notebook.ontology.config import get_ontology_settings
+from open_notebook.ontology.content_core_adapter import validated_content_core_models
+from open_notebook.ontology.parser_policy import guard_parser_selection
 from open_notebook.utils.pdf_engines import (
     MinerUConfig,
     extract_pdf,
@@ -61,6 +67,21 @@ _DOCLING_VISION_SETTINGS = (
     "docling_vision_model",
     "docling_vision_prompt",
 )
+
+_MEDIA_SUFFIXES = {
+    ".mp3",
+    ".wav",
+    ".m4a",
+    ".aac",
+    ".flac",
+    ".ogg",
+    ".opus",
+    ".webm",
+    ".mp4",
+    ".mov",
+    ".mkv",
+    ".avi",
+}
 
 
 class SourceState(TypedDict):
@@ -106,6 +127,26 @@ def _is_youtube_url(url: str) -> bool:
     """Whether ``url`` points at YouTube (by hostname, not substring)."""
     host = (urlparse(url).hostname or "").lower()
     return host in ("youtube.com", "youtu.be") or host.endswith(".youtube.com")
+
+
+def _is_media_input(content_state: Dict[str, Any]) -> bool:
+    """Whether content-core will transcribe this input (audio or video)."""
+    if content_state.get("content"):
+        return False
+    file_path = content_state.get("file_path") or ""
+    suffix = Path(file_path).suffix.lower()
+    if suffix not in _MEDIA_SUFFIXES:
+        return False
+    try:
+        from content_core.content.identification import get_file_type
+
+        detected: Any = get_file_type(file_path)
+        if isawaitable(detected):
+            detected = asyncio.run(detected)  # type: ignore[arg-type]
+        return str(detected).startswith(("audio/", "video/"))
+    except Exception as e:
+        logger.debug(f"Could not identify media type for {file_path}: {e}")
+        return True
 
 
 def _is_native_pdf_target(content_state: Dict[str, Any], engine: Optional[str]) -> bool:
@@ -216,6 +257,7 @@ async def validate_content_state(content_state: Dict[str, Any]) -> None:
 async def content_process(state: SourceState) -> dict:
     content_state: Dict[str, Any] = state["content_state"]
     await validate_content_state(content_state)
+    ontology_settings = get_ontology_settings()
 
     # content-core 2.x takes engine/model overrides via ContentCoreConfig
     # (keyword-only), not inside the input dict.
@@ -291,6 +333,7 @@ async def content_process(state: SourceState) -> dict:
                 config_kwargs.pop(field, None)
             logger.warning(f"Ignoring the Docling vision settings: {e}")
 
+    stt_model: Optional[Model] = None
     try:
         model_manager = ModelManager()
         defaults = await model_manager.get_defaults()
@@ -317,10 +360,27 @@ async def content_process(state: SourceState) -> dict:
                     f"Using speech-to-text model: {stt_model.provider}/{stt_model.name}"
                 )
     except Exception as e:
+        # Continue without a custom audio model. In ontology mode a later
+        # failure to allowlist the parser or to require a local speech model
+        # still fails closed for URLs and for media with no default.
         logger.warning(f"Failed to retrieve speech-to-text model configuration: {e}")
-        # Continue without custom audio model (content-core will use its default)
 
     config = ContentCoreConfig(**config_kwargs) if config_kwargs else None
+    is_media = _is_media_input(content_state)
+    if ontology_settings.enabled:
+        # content-core's urls "auto" chain can select hosted Firecrawl or Jina,
+        # and it would build the default hosted Whisper client for media with no
+        # configured speech model. Both are rejected before any extraction.
+        config = guard_parser_selection(
+            config or ContentCoreConfig(),
+            content_state=content_state,
+            settings=ontology_settings,
+        )
+        if is_media and stt_model is None:
+            raise ConfigurationError(
+                "Ontology mode requires a default speech-to-text model from an "
+                "approved local endpoint to process audio or video sources"
+            )
 
     # Log the effective extraction engines so operators can confirm which engine
     # actually ran (content-core logs its own dispatch only at DEBUG). Absent
@@ -362,18 +422,24 @@ async def content_process(state: SourceState) -> dict:
             logger.warning(f"content-core extraction failed ({type(e).__name__}): {e}")
             raise _extraction_error(e, url) from e
 
-    if _is_native_pdf_target(content_state, doc_engine):
-        # content-core cannot express marker/mineru, so PDFs go through the
-        # engine chain here and only fall back to content-core if every
-        # configured engine fails.
-        processed = await extract_pdf(
-            content_state["file_path"],
-            engine=doc_engine,
-            mineru=mineru_config,
-            content_core_fallback=extract_via_content_core,
-        )
-    else:
-        processed = await extract_via_content_core()
+    async with validated_content_core_models(
+        stt_model=stt_model if is_media else None,
+        settings=ontology_settings,
+    ):
+        if _is_native_pdf_target(content_state, doc_engine):
+            # content-core cannot express marker/mineru, so PDFs go through the
+            # engine chain here and only fall back to content-core if every
+            # configured engine fails. Ontology mode never falls back to the
+            # hosted MinerU service.
+            processed = await extract_pdf(
+                content_state["file_path"],
+                engine=doc_engine,
+                mineru=mineru_config,
+                content_core_fallback=extract_via_content_core,
+                allow_remote=not ontology_settings.enabled,
+            )
+        else:
+            processed = await extract_via_content_core()
 
     # Since content-core 2.2, empty content means the source was genuinely
     # empty; extraction failures raise (handled above).

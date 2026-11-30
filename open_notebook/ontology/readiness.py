@@ -1,0 +1,207 @@
+from dataclasses import dataclass, field
+
+from loguru import logger
+
+from open_notebook.ontology.config import OntologySettings, get_ontology_settings
+from open_notebook.utils.encryption import get_secret_from_env
+
+
+@dataclass(frozen=True)
+class OntologyReadiness:
+    enabled: bool
+    import_ready: bool
+    ask_ready: bool
+    publication_ready: bool
+    checks: dict[str, bool] = field(default_factory=dict)
+    issues: tuple[str, ...] = ()
+
+    def as_response(self) -> dict:
+        return {
+            "enabled": self.enabled,
+            "import_ready": self.import_ready,
+            "ask_ready": self.ask_ready,
+            "publication_ready": self.publication_ready,
+            "checks": dict(self.checks),
+            "issues": list(self.issues),
+        }
+
+    @property
+    def import_issues(self) -> tuple[str, ...]:
+        return self._failing(
+            "app_password",
+            "config_valid",
+            "parser_selection_local",
+            "parser_runtime",
+        )
+
+    @property
+    def ask_issues(self) -> tuple[str, ...]:
+        return self._failing(
+            "app_password",
+            "config_valid",
+            "ask_models_local",
+            "ask_embedding_local",
+        )
+
+    @property
+    def publication_issues(self) -> tuple[str, ...]:
+        return self._failing(
+            "app_password",
+            "config_valid",
+            "operator_identity",
+            "operator_credential",
+            "verifier_configured",
+            "verifier_digest",
+            "verifier_preflight",
+        )
+
+    def _failing(self, *check_ids: str) -> tuple[str, ...]:
+        return tuple(
+            check_id for check_id in check_ids if not self.checks.get(check_id, False)
+        )
+
+
+async def _local_file_import_checks() -> dict[str, bool]:
+    from open_notebook.domain.content_settings import ContentSettings
+    from open_notebook.ontology.parser_policy import evaluate_parser_readiness
+
+    try:
+        content_settings = await ContentSettings.get_instance()
+        return evaluate_parser_readiness(content_settings)
+    except Exception:
+        logger.debug("Ontology parser readiness could not be evaluated")
+        return {"parser_selection_local": False, "parser_runtime": False}
+
+
+async def _ask_default_checks() -> dict[str, bool]:
+    from open_notebook.ai.models import DefaultModels, Model
+    from open_notebook.ontology.local_only import guard_model_record
+
+    checks = {"ask_models_local": False, "ask_embedding_local": False}
+    try:
+        defaults = await DefaultModels.get_instance()
+    except Exception:
+        logger.debug("Ontology Ask defaults could not be loaded")
+        return checks
+
+    ask_model_id = defaults.default_tools_model or defaults.default_chat_model
+    if ask_model_id:
+        try:
+            ask_model = await Model.get(ask_model_id)
+            if ask_model is not None and ask_model.type == "language":
+                await guard_model_record(ask_model)
+                checks["ask_models_local"] = True
+        except Exception:
+            logger.debug("Ontology Ask default model is not local")
+
+    if defaults.default_embedding_model:
+        try:
+            embedding_model = await Model.get(defaults.default_embedding_model)
+            if embedding_model is not None and embedding_model.type == "embedding":
+                await guard_model_record(embedding_model)
+                checks["ask_embedding_local"] = True
+        except Exception:
+            logger.debug("Ontology embedding default is not local")
+
+    return checks
+
+
+def _publication_checks(settings: OntologySettings) -> dict[str, bool]:
+    from open_notebook.ontology.verifier import get_verifier_status
+
+    try:
+        status = get_verifier_status(settings)
+        return {
+            "verifier_configured": status.configured,
+            "verifier_digest": status.digest_ok,
+            "verifier_preflight": status.preflight_ok,
+        }
+    except Exception:
+        logger.debug("Ontology verifier status could not be evaluated")
+        return {
+            "verifier_configured": False,
+            "verifier_digest": False,
+            "verifier_preflight": False,
+        }
+
+
+async def evaluate_readiness(
+    settings: OntologySettings | None = None,
+) -> OntologyReadiness:
+    settings = settings or get_ontology_settings()
+    if not settings.enabled:
+        return OntologyReadiness(
+            enabled=False,
+            import_ready=False,
+            ask_ready=False,
+            publication_ready=False,
+        )
+
+    checks = {
+        "app_password": bool(get_secret_from_env("OPEN_NOTEBOOK_PASSWORD")),
+        "operator_identity": bool(settings.operator_id),
+        "operator_credential": bool(
+            settings.operator_token and settings.operator_token.strip()
+        ),
+        "config_valid": settings.config_valid,
+    }
+    checks.update(await _local_file_import_checks())
+    checks.update(await _ask_default_checks())
+    checks.update(_publication_checks(settings))
+
+    import_checks = (
+        "app_password",
+        "config_valid",
+        "parser_selection_local",
+        "parser_runtime",
+    )
+    ask_checks = (
+        "app_password",
+        "config_valid",
+        "ask_models_local",
+        "ask_embedding_local",
+    )
+    publication_checks = (
+        "app_password",
+        "config_valid",
+        "operator_identity",
+        "operator_credential",
+        "verifier_configured",
+        "verifier_digest",
+        "verifier_preflight",
+    )
+    issues = tuple(check_id for check_id, passed in checks.items() if not passed)
+    return OntologyReadiness(
+        enabled=True,
+        import_ready=all(checks[check_id] for check_id in import_checks),
+        ask_ready=all(checks[check_id] for check_id in ask_checks),
+        publication_ready=all(checks[check_id] for check_id in publication_checks),
+        checks=checks,
+        issues=issues,
+    )
+
+
+async def log_startup_readiness() -> None:
+    """Log failing check IDs once at startup; never log configuration values."""
+    readiness = await evaluate_readiness()
+    if not readiness.enabled:
+        return
+    if not (
+        readiness.import_ready and readiness.ask_ready and readiness.publication_ready
+    ):
+        logger.warning(
+            "Ontology mode is enabled but not fully ready; failing checks: "
+            + ", ".join(readiness.issues)
+        )
+
+
+async def preflight_verifier_on_startup() -> None:
+    from open_notebook.ontology.verifier import preflight_verifier
+
+    settings = get_ontology_settings()
+    if not settings.enabled:
+        return
+    try:
+        preflight_verifier(settings)
+    except Exception:
+        logger.warning("Ontology verifier preflight failed")

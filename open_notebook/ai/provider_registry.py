@@ -59,6 +59,8 @@ class ProviderSpec:
     # model config and the credential form all use it (#1470).
     default_api_version: Optional[str] = None
     api_version_env: Tuple[str, ...] = ()
+    # Ontology mode still requires the effective endpoint to be allowlisted.
+    local_capable: bool = False
 
     @property
     def base_url_env(self) -> Optional[str]:
@@ -263,6 +265,7 @@ _PROVIDER_SPECS: Tuple[ProviderSpec, ...] = (
         name="ollama",
         display_name="Ollama",
         modalities=("language", "embedding"),
+        local_capable=True,
         required_env=("OLLAMA_API_BASE",),
         test_model=None,  # Dynamic - uses first available model
     ),
@@ -270,6 +273,7 @@ _PROVIDER_SPECS: Tuple[ProviderSpec, ...] = (
         name="omlx",
         display_name="oMLX",
         modalities=("language", "embedding"),
+        local_capable=True,
         required_env=("OMLX_API_BASE",),
         optional_env=("OMLX_API_KEY",),
         test_model=None,  # Dynamic - uses first available model via /v1/models
@@ -319,6 +323,7 @@ _PROVIDER_SPECS: Tuple[ProviderSpec, ...] = (
         name="openai_compatible",
         display_name="OpenAI Compatible",
         modalities=_ALL_MODALITIES,
+        local_capable=True,
         required_any_env=("OPENAI_COMPATIBLE_BASE_URL", "OPENAI_COMPATIBLE_API_KEY"),
         test_model=None,  # Dynamic - uses first available model
         docs_url="https://github.com/kaelibyte/open-notebook/blob/main/docs/5-CONFIGURATION/openai-compatible.md",
@@ -327,6 +332,7 @@ _PROVIDER_SPECS: Tuple[ProviderSpec, ...] = (
         name="anthropic_compatible",
         display_name="Anthropic Compatible",
         modalities=_LANGUAGE_ONLY,
+        local_capable=True,
         required_env=(
             "ANTHROPIC_COMPATIBLE_BASE_URL",
             "ANTHROPIC_COMPATIBLE_API_KEY",

@@ -347,18 +347,20 @@ def is_native_pdf_engine(engine: Optional[str]) -> bool:
     return engine.strip().lower() in NATIVE_PDF_ENGINES
 
 
-def pdf_engine_chain(engine: Optional[str]) -> list[str]:
+def pdf_engine_chain(engine: Optional[str], *, allow_remote: bool = True) -> list[str]:
     """Ordered engines to try for a PDF, given the persisted setting.
 
     ``mineru`` starts at MinerU and does not retry marker, because the user
     chose it. Everything else starts at marker. MinerU is only appended when a
     caller will actually provide it (see ``extract_pdf``), so an unconfigured
-    MinerU never appears in the chain.
+    MinerU never appears in the chain. ``allow_remote=False`` removes the hosted
+    MinerU link while retaining the local marker and content-core fallback.
     """
     selected = (engine or "").strip().lower()
-    if selected == "mineru":
-        return ["mineru"]
-    return ["marker", "mineru"]
+    chain = ["mineru"] if selected == "mineru" else ["marker", "mineru"]
+    if not allow_remote:
+        return [name for name in chain if name != "mineru"]
+    return chain
 
 
 async def extract_pdf(
@@ -367,6 +369,7 @@ async def extract_pdf(
     engine: Optional[str],
     mineru: Optional[MinerUConfig],
     content_core_fallback: Callable[[], Awaitable[ExtractionOutput]],
+    allow_remote: bool = True,
 ) -> ExtractionOutput:
     """Extract a PDF, walking the fallback chain from the selected engine.
 
@@ -377,7 +380,7 @@ async def extract_pdf(
 
     ``content_core_fallback`` runs last and its exceptions propagate unchanged.
     """
-    for name in pdf_engine_chain(engine):
+    for name in pdf_engine_chain(engine, allow_remote=allow_remote):
         if name == "marker":
             try:
                 result = await asyncio.to_thread(extract_pdf_marker, file_path)

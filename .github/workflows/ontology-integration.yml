@@ -1,0 +1,139 @@
+name: Ontology Integration
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'open_notebook/**'
+      - 'api/**'
+      - 'commands/**'
+      - 'deploy/ontology/**'
+      - 'scripts/ontology/**'
+      - 'tests/integration/**'
+      - 'tests/test_ontology_*.py'
+      - 'Dockerfile'
+      - '.github/workflows/ontology-integration.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  protected-runtime:
+    name: Protected API and Worker Runtime
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: useblacksmith/checkout@v1 # v7.0.1
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Build the protected app image
+        run: docker build --platform linux/amd64 --target runtime -t open-notebook:ontology-ci .
+
+      - name: Download the pinned Open Ontologies assets and SHASUMS
+        run: |
+          set -euo pipefail
+          base=https://github.com/fabio-rovai/open-ontologies/releases/download/v2.1.0
+          mkdir -p "$RUNNER_TEMP/oo"
+          curl -fsSL -o "$RUNNER_TEMP/oo/open-ontologies-x86_64-unknown-linux-gnu" "$base/open-ontologies-x86_64-unknown-linux-gnu"
+          curl -fsSL -o "$RUNNER_TEMP/oo/oo-cert-x86_64-unknown-linux-gnu" "$base/oo-cert-x86_64-unknown-linux-gnu"
+          curl -fsSL -o "$RUNNER_TEMP/oo/SHASUMS.txt" "$base/SHASUMS.txt"
+          chmod +x "$RUNNER_TEMP/oo/open-ontologies-x86_64-unknown-linux-gnu" \
+            "$RUNNER_TEMP/oo/oo-cert-x86_64-unknown-linux-gnu"
+
+      - name: Verify every downloaded asset against the lock
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        env:
+          OO_DIR: ${{ runner.temp }}/oo
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const crypto = require('crypto');
+            const lock = JSON.parse(
+              fs.readFileSync('deploy/ontology/verifier.lock', 'utf8'),
+            );
+            const expected = (name) => {
+              if (name === 'SHASUMS.txt') return lock.shasums.sha256;
+              for (const asset of Object.values(lock.assets)) {
+                if (asset.name === name) return asset.sha256;
+              }
+              if (lock.certificate_checker['linux-x86_64'].name === name) {
+                return lock.certificate_checker['linux-x86_64'].sha256;
+              }
+              throw new Error(`No lock entry for ${name}`);
+            };
+            // The lock records only the asset names; SHASUMS.txt is the release
+            // manifest whose own digest is pinned above.
+            for (const name of [
+              'open-ontologies-x86_64-unknown-linux-gnu',
+              'oo-cert-x86_64-unknown-linux-gnu',
+              'SHASUMS.txt',
+            ]) {
+              const file = path.join(process.env.OO_DIR, name);
+              const digest = crypto
+                .createHash('sha256')
+                .update(fs.readFileSync(file))
+                .digest('hex');
+              if (digest !== expected(name)) {
+                throw new Error(`${name}: ${digest} does not match the lock`);
+              }
+            }
+            const shasums = fs.readFileSync(
+              path.join(process.env.OO_DIR, 'SHASUMS.txt'),
+              'utf8',
+            );
+            const lines = shasums.trim().split('\n');
+            for (const name of [
+              'open-ontologies-x86_64-unknown-linux-gnu',
+              'oo-cert-x86_64-unknown-linux-gnu',
+            ]) {
+              const match = lines.find((line) => line.split(/\s+/)[1] === name);
+              if (!match || !match.startsWith(expected(name))) {
+                throw new Error(`SHASUMS.txt disagrees with the lock for ${name}`);
+              }
+            }
+            console.log('Pinned Open Ontologies assets verified');
+
+      - name: Configure verifier and protected runtime inputs
+        run: |
+          set -euo pipefail
+          {
+            echo "ONTOLOGY_VERIFIER_HOST_PATH=$RUNNER_TEMP/oo/open-ontologies-x86_64-unknown-linux-gnu"
+            echo "ONTOLOGY_APP_IMAGE=open-notebook:ontology-ci"
+            echo "ONTOLOGY_INTEGRATION_REQUIRED=1"
+            echo "ONTOLOGY_TEST_LOOPBACK_INGRESS=1"
+            echo "OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_PATH=$RUNNER_TEMP/oo/open-ontologies-x86_64-unknown-linux-gnu"
+            echo "OPEN_NOTEBOOK_ONTOLOGY_TEST_OO_CERT=$RUNNER_TEMP/oo/oo-cert-x86_64-unknown-linux-gnu"
+            echo "OPEN_NOTEBOOK_ONTOLOGY_TEST_SHASUMS=$RUNNER_TEMP/oo/SHASUMS.txt"
+            echo "OPEN_NOTEBOOK_ONTOLOGY_REQUIRE_V210=1"
+          } >> "$GITHUB_ENV"
+
+      - name: Run pinned verifier integration
+        run: uv run pytest -m integration tests/integration/test_ontology_verifier_v210.py -v
+
+      - name: Run protected egress and runtime integration
+        run: |
+          uv run pytest -m integration \
+            tests/integration/test_ontology_egress.py \
+            tests/integration/test_ontology_runtime.py -v
+
+      - name: Upload integration logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ontology-integration-logs
+          path: tests/integration/.artifacts
+          if-no-files-found: ignore
+          retention-days: 7
