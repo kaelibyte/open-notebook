@@ -155,7 +155,9 @@ def _iri(key: str) -> str:
 
 
 def _field_predicate(name: str) -> str:
-    return f"racn:field/{_safe(name)}"
+    # A field predicate is a declared IRI: ``racn:field/x`` is not valid
+    # Turtle (a local name may not start with ``/``), while a full IRI is.
+    return f"<{RACN}field/{_safe(name)}>"
 
 
 def _record_key(record: Mapping[str, Any], table: str) -> str:
@@ -381,7 +383,7 @@ def _shape_statements() -> list[str]:
         "racn:AssertionShape sh:targetSubjectsOf rdf:subject .",
         (
             "racn:AssertionShape sh:property "
-            "[ sh:path racn:field/review_state ; sh:maxCount 1 ] ."
+            "[ sh:path <urn:racn:field/review_state> ; sh:maxCount 1 ] ."
         ),
         (
             "racn:AssertionShape sh:property "
@@ -399,7 +401,7 @@ def _shape_statements() -> list[str]:
         "racn:EvidenceShape sh:targetClass racn:ontology_evidence .",
         (
             "racn:EvidenceShape sh:property "
-            "[ sh:path racn:field/quote_sha256 ; sh:pattern "
+            "[ sh:path <urn:racn:field/quote_sha256> ; sh:pattern "
             '"^[0-9a-f]{64}$" ; sh:minCount 1 ] .'
         ),
     ]

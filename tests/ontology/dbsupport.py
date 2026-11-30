@@ -8,15 +8,15 @@ in-process state that would hide a committed-versus-staged mistake.
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Awaitable, Callable, TypeVar
+from typing import Any, Callable, Coroutine, TypeVar
 
 from open_notebook.database.repository import repo_query
 
 T = TypeVar("T")
 
 
-def run(coroutine: Awaitable[T]) -> T:
-    return asyncio.run(coroutine)  # type: ignore[arg-type]
+def run(coroutine: Coroutine[Any, Any, T]) -> T:
+    return asyncio.run(coroutine)
 
 
 async def _migrate() -> None:
@@ -46,10 +46,10 @@ async def _create_seed() -> dict[str, str]:
     await notebook_b.save()
     source = Source(title="Coolant hose spec", full_text="Clause 4.2")
     await source.save()
-    await source.add_to_notebook(notebook_a.id)
+    await source.add_to_notebook(str(notebook_a.id))
     source_b = Source(title="Other source", full_text="Clause 1.1")
     await source_b.save()
-    await source_b.add_to_notebook(notebook_b.id)
+    await source_b.add_to_notebook(str(notebook_b.id))
     return {
         "notebook_a": str(notebook_a.id),
         "notebook_b": str(notebook_b.id),
@@ -74,7 +74,7 @@ def add_source_to_notebook(source_id: str, notebook_id: str) -> None:
 
 
 async def _unlink_source(source_id: str, notebook_id: str) -> None:
-    from open_notebook.database.repository import ensure_record_id, repo_query
+    from open_notebook.database.repository import repo_query
 
     # Delete by the edge record's id: neither a two-term filter nor a bound
     # record is reliable in a DELETE on this build.
@@ -103,5 +103,5 @@ def delete_source(source_id: str) -> None:
     run(_delete_source(source_id))
 
 
-def with_loop(coro_factory: Callable[[], Awaitable[T]]) -> T:
+def with_loop(coro_factory: Callable[[], Coroutine[Any, Any, T]]) -> T:
     return asyncio.run(coro_factory())

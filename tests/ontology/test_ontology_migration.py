@@ -1,0 +1,90 @@
+"""Migration 29 adds the ontology schema without touching existing data.
+
+The migration is additive: an existing notebook database must keep every
+notebook, source and reference across an up/down cycle, and the ontology
+tables must disappear cleanly on the way down so the same database can be
+migrated again.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from open_notebook.database.async_migrate import AsyncMigrationManager
+from open_notebook.ontology.models import ALL_TABLES
+from tests.ontology import dbsupport
+
+pytestmark = pytest.mark.usefixtures("surreal")
+
+MIGRATIONS = Path(__file__).resolve().parents[2] / "open_notebook/database/migrations"
+
+
+async def _migrate_up() -> None:
+    await AsyncMigrationManager().run_migration_up()
+
+
+async def _migrate_down() -> None:
+    # The manager only runs whole up-migrations; one down step is the
+    # runner's ``run_one_down``.
+    await AsyncMigrationManager().runner.run_one_down()
+
+
+async def _version() -> int:
+    return await AsyncMigrationManager().get_current_version()
+
+
+async def _tables() -> set[str]:
+    from open_notebook.database.repository import repo_query
+
+    rows = await repo_query("INFO FOR DB;")
+    tables = rows.get("tables") if isinstance(rows, dict) else None
+    if isinstance(tables, dict):
+        return set(tables)
+    return set()
+
+
+def test_migration_adds_and_removes_the_ontology_schema() -> None:
+    dbsupport.migrate()
+    dbsupport.seed_notebooks_and_sources()
+    assert dbsupport.run(_version()) == 29
+
+    tables = dbsupport.run(_tables())
+    ontology_tables = [table for table in ALL_TABLES if table.startswith("ontology_")]
+    assert ontology_tables
+    for table in ontology_tables:
+        assert table in tables, table
+
+    # Every ontology schema is declared: a schemafull table rejects unknown
+    # fields, and a private table denies record access to client sessions.
+    sql = (MIGRATIONS / "29.surrealql").read_text().lower()
+    defined = [line for line in sql.splitlines() if line.startswith("define table")]
+    assert defined
+    assert all("schemafull" in line for line in defined)
+    assert all("permissions none" in line for line in defined)
+
+    dbsupport.run(_migrate_down())
+    assert dbsupport.run(_version()) == 28
+    tables = dbsupport.run(_tables())
+    for table in ontology_tables:
+        assert table not in tables, table
+
+    # The pre-existing data survives the rollback untouched.
+    assert _count("notebook") == 2
+    assert _count("source") == 2
+    assert _count("reference") == 2
+
+    # Migrating again restores the schema in the same database.
+    dbsupport.run(_migrate_up())
+    assert dbsupport.run(_version()) == 29
+    tables = dbsupport.run(_tables())
+    for table in ontology_tables:
+        assert table in tables, table
+
+
+def _count(table: str) -> int:
+    rows = dbsupport.query(f"SELECT count() AS count FROM {table} GROUP ALL;")
+    if not rows:
+        return 0
+    return int(rows[0]["count"]) if isinstance(rows, list) else int(rows["count"])

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-from typing import Any
 
 from open_notebook.ontology.models import StagedItem, make_key
 

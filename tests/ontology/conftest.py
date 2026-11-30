@@ -18,6 +18,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Iterator
 
 import pytest
 
@@ -69,7 +70,7 @@ class SurrealServer:
 
 
 @pytest.fixture(scope="session")
-def surreal_server() -> SurrealServer:
+def surreal_server() -> Iterator[SurrealServer]:
     configured = os.getenv("SURREAL_URL")
     if configured:
         yield SurrealServer(

@@ -63,8 +63,8 @@ MAX_BATCH_ITEMS = 500
 DELETE_MAX_ATTEMPTS = 5
 DELETE_RETRY_DELAY_SECONDS = 0.1
 
-MAPPING_VERSION = "racn-mapping/1"
-SHAPES_VERSION = "racn-shapes/1"
+MAPPING_VERSION = "racn-mapping-1"
+SHAPES_VERSION = "racn-shapes-1"
 BASELINE_EXPLICIT_EMPTY = "explicit_empty"
 
 CONFLICT_MARKER = "ontology-publish-conflict"
@@ -605,7 +605,7 @@ async def _asset_digests() -> dict[str, str]:
         "ontology_source_asset", await _read_ids("ontology_source_asset")
     )
     return {
-        _as_id(record.get("id") or record.get("asset_key") or ""): record.get("sha256")
+        _as_id(record.get("id") or record.get("asset_key") or ""): str(record["sha256"])
         for record in records
         if record.get("sha256")
     }
@@ -933,7 +933,7 @@ async def read_snapshot_items(
 
 
 #: Tables whose records are small enough to read whole by their key field.
-_KEY_PROJECTED = set()
+_KEY_PROJECTED: set[str] = set()
 
 
 # --------------------------------------------------------------------------
