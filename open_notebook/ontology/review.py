@@ -782,28 +782,35 @@ async def _append_snapshot_event(
     The stream already holds the importer's assertion events; a snapshot
     decision joins it so one read answers "what happened to this corpus, in
     order". The event is append-only and keyed by the decision it reports.
+
+    A snapshot event carries no assertion or revision link. The stream is a
+    convenience read over decisions that are already durable, so a failed
+    insert is logged and does not fail the decision that it describes.
     """
     event_key = make_key(
         "ontology_review_event", context.corpus_id, review_id, decision
     )
-    await repository.append_decision(
-        "ontology_review_event",
-        {
-            "corpus": context.corpus_id,
-            "event_key": event_key,
-            "action": "rejected" if decision == "rejected" else "approved",
-            "actor": actor,
-            "occurred_at": _now(),
-            "kind": "snapshot",
-            "snapshot": context.snapshot_id,
-            "snapshot_key": context.snapshot_id,
-            "decision": decision,
-            "review_id": review_id,
-            "evidence": _json_ready(dict(acknowledgement or {})),
-            "details": _json_ready({"review_version": version}),
-        },
-        event_key,
-    )
+    try:
+        await repository.append_decision(
+            "ontology_review_event",
+            {
+                "corpus": context.corpus_id,
+                "event_key": event_key,
+                "action": "rejected" if decision == "rejected" else "approved",
+                "actor": actor,
+                "occurred_at": _now(),
+                "kind": "snapshot",
+                "snapshot": context.snapshot_id,
+                "snapshot_key": context.snapshot_id,
+                "decision": decision,
+                "review_id": review_id,
+                "evidence": _json_ready(dict(acknowledgement or {})),
+                "details": {"review_version": version},
+            },
+            event_key,
+        )
+    except DatabaseOperationError as exc:
+        logger.warning(f"Ontology review event {event_key} was not written: {exc}")
     return event_key
 
 
@@ -1192,6 +1199,51 @@ async def publish_snapshot(
 
     items = await repository.snapshot_item_counts(parsed_snapshot)
     expected_item_count = sum(items.values())
+    # The successful publication row and the supersessions it caused are part
+    # of the same transaction as the pointer move, so a failure there leaves
+    # nothing published and nothing recorded and a retry sees the same staged
+    # snapshot. The approval is re-read and compared here, just before that
+    # transaction, because on this build a comparison guarded by
+    # ``IF``/``THROW`` inside a transaction cancels the commit without
+    # reporting why: the window it closes is the one between reading the
+    # approval and starting the publish, and a decision that lands after this
+    # read is caught by the snapshot's own version in the publish's checks.
+    await _require_approved(
+        context,
+        expected_version,
+        actor=actor,
+        rationale=rationale,
+        acknowledged=acknowledged,
+        binding=current_binding,
+    )
+    publication_key, publication_record = _publication_row(
+        context,
+        actor=actor,
+        outcome="published",
+        review_id=str(context.current_review_id or ""),
+        binding=current_binding,
+        problems=[],
+        rationale=rationale,
+        acknowledged=acknowledged,
+        previous=previous,
+        binding_generation=generator,
+    )
+    supersession_rows = await _supersession_rows(
+        context, review_id=str(context.current_review_id or "")
+    )
+    extra_statements = " ".join(
+        [
+            f"INSERT INTO ontology_snapshot_publication {canonical_json(publication_record)} "
+            "ON DUPLICATE KEY UPDATE key = key; ",
+            *(
+                f"INSERT INTO ontology_snapshot_supersession {canonical_json(row)} "
+                "ON DUPLICATE KEY UPDATE key = key; "
+                for _, row in supersession_rows
+            ),
+            f"UPDATE {repository._literal_id(parsed_snapshot)} SET "  # noqa: SLF001
+            "published_review_id = $published_review, export_digests = $published_digests; ",
+        ]
+    )
     try:
         result = await repository.publish_snapshot(
             context.corpus_id,
@@ -1200,6 +1252,15 @@ async def publish_snapshot(
             expected_item_count=expected_item_count,
             expected_binding_generation=generator,
             expected_previous_snapshot=previous,
+            extra_guards={
+                "review_key": context.current_review_id,
+                "review_version": expected_version,
+                "published_review": context.current_review_id,
+                "published_digests": canonical_json(
+                    dict(context.inputs.candidate_export.digests)
+                ),
+            },
+            extra_statements=extra_statements,
         )
     except repository.PublishConflict as conflict:
         await _append_publication(
@@ -1213,36 +1274,8 @@ async def publish_snapshot(
             acknowledged=acknowledged,
         )
         raise
-    publication_id = await _append_publication(
-        context,
-        actor=actor,
-        outcome="published",
-        review_id=str(context.current_review_id or ""),
-        binding=current_binding,
-        problems=[],
-        rationale=rationale,
-        acknowledged=acknowledged,
-        previous=previous,
-        binding_generation=generator,
-    )
-    superseded = await _record_supersession(
-        context, review_id=str(context.current_review_id or "")
-    )
-    # The final state write goes through the transaction helper so a rejected
-    # write is an error rather than a silent no-op.
-    committed, detail, _ = await repository._transaction(  # noqa: SLF001
-        "BEGIN TRANSACTION; UPDATE " + repository._literal_id(parsed_snapshot) + " SET "  # noqa: SLF001
-        "published_review_id = $review, export_digests = $digests, "
-        "review_state = 'approved'; COMMIT TRANSACTION;",
-        {
-            "review": context.current_review_id,
-            "digests": _json_ready(dict(context.inputs.candidate_export.digests)),
-        },
-    )
-    if not committed:
-        raise DatabaseOperationError(
-            f"publication of {parsed_snapshot} was not recorded: {detail}"
-        )
+    publication_id = publication_key
+    superseded = {"superseded": len(supersession_rows)}
     return {
         "snapshot": await snapshot_state(parsed_snapshot, scope),
         "publication": {
@@ -1255,6 +1288,110 @@ async def publish_snapshot(
         },
         "result": result.as_dict(),
     }
+
+
+def _record_ident(key: str) -> str:
+    """A record identifier for a decision key, safe to interpolate.
+
+    Every decision key is produced by :func:`make_key`, so it is a hex-derived
+    identifier; it is still checked here because it is interpolated into
+    SurrealQL, which cannot bind a record id in that position.
+    """
+    identifier = str(key).partition(":")[2]
+    if not identifier or not identifier.replace("-", "").isalnum():
+        raise InvalidInputError(f"{key!r} is not a usable record identifier")
+    return identifier
+
+
+def _publication_row(
+    context: ReviewContext,
+    *,
+    actor: str,
+    outcome: str,
+    review_id: str,
+    binding: Mapping[str, Any],
+    problems: Sequence[str],
+    rationale: str | None,
+    acknowledged: Mapping[str, Any] | None,
+    previous: str | None = None,
+    binding_generation: int = 0,
+) -> tuple[str, dict[str, Any]]:
+    """One publication attempt as a decision key and its row."""
+    digests = _json_ready(dict(context.inputs.candidate_export.digests))
+    key = make_key(
+        "ontology_snapshot_publication",
+        context.corpus_id,
+        context.snapshot_id,
+        outcome,
+        review_id,
+        semantic_review.binding_digest(binding),
+        list(problems),
+    )
+    return key, {
+        "corpus": context.corpus_id,
+        "publication_id": key,
+        "snapshot": context.snapshot_id,
+        "snapshot_key": context.snapshot_id,
+        "review": review_id or None,
+        "review_key": review_id or None,
+        "previous_snapshot": previous,
+        "previous_snapshot_key": previous or "",
+        "actor": actor,
+        "rationale": (rationale or "").strip()[:MAX_RATIONALE] or None,
+        "binding": _json_ready(dict(binding)),
+        "digests": {
+            "format": PUBLICATION_FORMAT,
+            "outcome": outcome,
+            "documents": digests,
+            "problems": list(problems)[:MAX_ERRORS],
+            "acknowledgement": dict(acknowledged) if acknowledged else None,
+        },
+        "binding_generation": binding_generation,
+    }
+
+
+async def _require_approved(
+    context: ReviewContext,
+    expected_version: int,
+    *,
+    actor: str,
+    rationale: str | None,
+    acknowledged: Mapping[str, Any] | None,
+    binding: Mapping[str, Any],
+) -> None:
+    """Refuse unless the snapshot's review is still the approved one.
+
+    Reads the snapshot again rather than trusting what the request loaded: a
+    rejection or a second review that was recorded meanwhile moves the
+    snapshot's review version, and the publish must not carry on as if it had
+    not.
+    """
+    snapshot = await repository.get_snapshot(context.snapshot_id)
+    state = str(snapshot.get("review_state") or "")
+    version = int(snapshot.get("review_version") or 0)
+    current = str(snapshot.get("current_review_id") or "")
+    if (
+        state != "approved"
+        or version != expected_version
+        or current != str(context.current_review_id or "")
+    ):
+        # A refused publish is still a decision the history keeps.
+        await _append_publication(
+            context,
+            actor=actor,
+            outcome="rejected",
+            review_id=str(context.current_review_id or ""),
+            binding=binding,
+            problems=[f"review_stale:{state}"],
+            rationale=rationale,
+            acknowledged=acknowledged,
+        )
+        raise repository.PublishConflict(
+            f"the snapshot's review is {state} at version {version}, not the "
+            "approval this request was made against",
+            kind="review_stale",
+            snapshot_id=context.snapshot_id,
+        )
 
 
 async def _append_publication(
@@ -1270,49 +1407,27 @@ async def _append_publication(
     previous: str | None = None,
     binding_generation: int = 0,
 ) -> str:
-    """Append one publication attempt, successful or refused."""
-    digests = _json_ready(dict(context.inputs.candidate_export.digests))
-    key = make_key(
-        "ontology_snapshot_publication",
-        context.corpus_id,
-        context.snapshot_id,
-        outcome,
-        review_id,
-        semantic_review.binding_digest(binding),
-        list(problems),
+    """Append one refused or otherwise out-of-transaction publication attempt."""
+    key, record = _publication_row(
+        context,
+        actor=actor,
+        outcome=outcome,
+        review_id=review_id,
+        binding=binding,
+        problems=problems,
+        rationale=rationale,
+        acknowledged=acknowledged,
+        previous=previous,
+        binding_generation=binding_generation,
     )
-    await repository.append_decision(
-        "ontology_snapshot_publication",
-        {
-            "corpus": context.corpus_id,
-            "publication_id": key,
-            "snapshot": context.snapshot_id,
-            "snapshot_key": context.snapshot_id,
-            "review": review_id or None,
-            "review_key": review_id or None,
-            "previous_snapshot": previous,
-            "previous_snapshot_key": previous or "",
-            "actor": actor,
-            "rationale": (rationale or "").strip()[:MAX_RATIONALE] or None,
-            "binding": _json_ready(dict(binding)),
-            "digests": {
-                "format": PUBLICATION_FORMAT,
-                "outcome": outcome,
-                "documents": digests,
-                "problems": list(problems)[:MAX_ERRORS],
-                "acknowledgement": dict(acknowledged) if acknowledged else None,
-            },
-            "binding_generation": binding_generation,
-        },
-        key,
-    )
+    await repository.append_decision("ontology_snapshot_publication", record, key)
     return key
 
 
-async def _record_supersession(
+async def _supersession_rows(
     context: ReviewContext, *, review_id: str
-) -> dict[str, int]:
-    """Record which assertion revisions this publication replaces.
+) -> list[tuple[str, dict[str, Any]]]:
+    """The rows that record which assertion revisions this publication replaces.
 
     The active snapshot's revisions stay where they are (evidence cites them),
     but the audit has to show which of them a later approval superseded, so a
@@ -1381,7 +1496,7 @@ async def _record_supersession(
         for revision, assertion in previous_revisions.items()
         if revision not in current_revisions
     }
-    written = 0
+    rows: list[tuple[str, dict[str, Any]]] = []
     for revision, assertion in sorted(replaced.items()):
         if revision in current_revisions:
             continue
@@ -1391,23 +1506,23 @@ async def _record_supersession(
             context.snapshot_id,
             revision,
         )
-        await repository.append_decision(
-            "ontology_snapshot_supersession",
-            {
-                "corpus": context.corpus_id,
-                "snapshot": context.snapshot_id,
-                "assertion": assertion,
-                "snapshot_key": context.snapshot_id,
-                "superseded_revision": revision,
-                "superseded_revision_key": revision,
-                "replacement_revision": replacements.get(revision),
-                "replacement_revision_key": replacements.get(revision),
-                "review": review_id,
-            },
-            key,
+        rows.append(
+            (
+                key,
+                {
+                    "corpus": context.corpus_id,
+                    "snapshot": context.snapshot_id,
+                    "assertion": assertion,
+                    "snapshot_key": context.snapshot_id,
+                    "superseded_revision": revision,
+                    "superseded_revision_key": revision,
+                    "replacement_revision": replacements.get(revision),
+                    "replacement_revision_key": replacements.get(revision),
+                    "review": review_id,
+                },
+            )
         )
-        written += 1
-    return {"superseded": written}
+    return rows
 
 
 def _id_text(value: Any) -> str | None:
@@ -1563,26 +1678,28 @@ async def snapshot_history(
         for row in publications
         if _json_field(row.get("digests")).get("outcome") == "published"
     ]
-    _replacements_seen: set[str] = set()
+    # Follow the chain from its root instead of appending: a row is next when
+    # it replaced the snapshot the chain now ends at. Recording times are not
+    # evidence here, because the audit is rebuilt from the rows alone and two
+    # writes can share one, so every step is chosen by the pointer each row
+    # names. Rows outside the chain (a publication the chain cannot reach) are
+    # left to the timeline and do not move the reproduced pointer.
     _chain: list[Mapping[str, Any]] = []
-    while len(_chain) < len(successful):
-        _remaining = [row for row in successful if row not in _chain]
-        _following = [
+    _current: str | None = None
+    _used: set[int] = set()
+    while True:
+        _next = [
             row
-            for row in _remaining
-            if str(_id_text(row.get("previous_snapshot_key"))) in _replacements_seen
+            for index, row in enumerate(successful)
+            if index not in _used
+            and (_id_text(row.get("previous_snapshot_key")) or None) == _current
         ]
-        if not _following:
-            _following = sorted(
-                _remaining,
-                key=lambda row: (
-                    str(row.get("created") or ""),
-                    str(row.get("key") or ""),
-                ),
-            )[:1]
-        _row = sorted(_following, key=lambda row: str(row.get("key") or ""))[0]
+        if not _next:
+            break
+        _row = sorted(_next, key=lambda row: str(row.get("key") or ""))[0]
+        _used.add(successful.index(_row))
         _chain.append(_row)
-        _replacements_seen.add(str(_id_text(_row.get("snapshot_key"))))
+        _current = _id_text(_row.get("snapshot_key")) or None
     active: str | None = None
     for row in _chain:
         active = _id_text(row.get("snapshot_key") or row.get("snapshot"))

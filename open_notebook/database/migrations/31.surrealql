@@ -46,7 +46,7 @@ DEFINE FIELD IF NOT EXISTS rationale ON TABLE ontology_snapshot_review TYPE stri
 DEFINE FIELD IF NOT EXISTS evidence ON TABLE ontology_snapshot_review TYPE option<object> FLEXIBLE;
 DEFINE FIELD IF NOT EXISTS expected_review_version ON TABLE ontology_snapshot_review TYPE int DEFAULT 0;
 DEFINE FIELD IF NOT EXISTS binding ON TABLE ontology_snapshot_review TYPE option<object> FLEXIBLE;
-DEFINE FIELD IF NOT EXISTS findings ON TABLE ontology_snapshot_review TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS findings ON TABLE ontology_snapshot_review TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS supersedes_review ON TABLE ontology_snapshot_review TYPE option<record<ontology_snapshot_review>>;
 DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_snapshot_review TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
 DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_snapshot_review TYPE datetime DEFAULT time::now() VALUE time::now();
@@ -108,6 +108,9 @@ DEFINE FIELD IF NOT EXISTS snapshot_key ON TABLE ontology_verification_bundle TY
 DEFINE FIELD IF NOT EXISTS scope_sha256 ON TABLE ontology_verification_bundle TYPE string;
 DEFINE FIELD IF NOT EXISTS binding_generation ON TABLE ontology_verification_bundle TYPE int DEFAULT 0;
 DEFINE FIELD IF NOT EXISTS digest ON TABLE ontology_verification_bundle TYPE string;
+-- The review document is canonical JSON text: the writer emits it as a string
+-- literal, which a SCHEMAFULL `object` field rejects. Objects and arrays the
+-- writer passes as objects (binding, evidence, digests) stay objects.
 DEFINE FIELD IF NOT EXISTS document ON TABLE ontology_verification_bundle TYPE string;
 DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_verification_bundle TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
 DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_verification_bundle TYPE datetime DEFAULT time::now() VALUE time::now();
@@ -118,13 +121,18 @@ DEFINE INDEX IF NOT EXISTS ontology_verification_bundle_snapshot ON TABLE ontolo
 -- Review events: assertion decisions and snapshot decisions in one history
 
 DEFINE TABLE IF NOT EXISTS ontology_review_event SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+-- A snapshot decision has no assertion or revision: those links belong to the
+-- importer's assertion events, so they are optional here and the reader tells
+-- the two apart by `kind`.
+DEFINE FIELD OVERWRITE assertion ON TABLE ontology_review_event TYPE option<record<ontology_assertion>>;
+DEFINE FIELD OVERWRITE revision ON TABLE ontology_review_event TYPE option<record<ontology_assertion_revision>>;
 DEFINE FIELD OVERWRITE kind ON TABLE ontology_review_event TYPE string DEFAULT 'assertion';
 DEFINE FIELD OVERWRITE snapshot ON TABLE ontology_review_event TYPE option<record<ontology_snapshot>>;
 DEFINE FIELD OVERWRITE snapshot_key ON TABLE ontology_review_event TYPE option<string>;
 DEFINE FIELD OVERWRITE decision ON TABLE ontology_review_event TYPE option<string>;
 DEFINE FIELD OVERWRITE review_id ON TABLE ontology_review_event TYPE option<string>;
 DEFINE FIELD OVERWRITE evidence ON TABLE ontology_review_event TYPE option<object>;
-DEFINE FIELD OVERWRITE details ON TABLE ontology_review_event TYPE option<object>;
+DEFINE FIELD OVERWRITE details ON TABLE ontology_review_event TYPE option<string>;
 
 -- --------------------------------------------------------------------------
 -- Gap history and the current gap row
@@ -146,7 +154,7 @@ DEFINE FIELD IF NOT EXISTS review_key ON TABLE ontology_gap_status TYPE option<s
 DEFINE FIELD IF NOT EXISTS actor ON TABLE ontology_gap_status TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS disposition ON TABLE ontology_gap_status TYPE string;
 DEFINE FIELD IF NOT EXISTS snapshot_key ON TABLE ontology_gap_status TYPE option<string>;
-DEFINE FIELD IF NOT EXISTS details ON TABLE ontology_gap_status TYPE option<object>;
+DEFINE FIELD IF NOT EXISTS details ON TABLE ontology_gap_status TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_gap_status TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
 DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_gap_status TYPE datetime DEFAULT time::now() VALUE time::now();
 DEFINE INDEX IF NOT EXISTS ontology_gap_status_key ON TABLE ontology_gap_status FIELDS corpus, status_key UNIQUE;

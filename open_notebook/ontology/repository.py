@@ -1626,6 +1626,8 @@ async def publish_snapshot(
     expected_binding_generation: int,
     expected_previous_snapshot: str | None = None,
     baseline_snapshot: str | None = None,
+    extra_guards: Mapping[str, Any] | None = None,
+    extra_statements: str = "",
 ) -> PublicationResult:
     """Atomically make one staged snapshot the corpus' active snapshot.
 
@@ -1643,6 +1645,11 @@ async def publish_snapshot(
     :class:`PublishConflict` names the reason. Two concurrent publishers of
     one snapshot therefore produce exactly one winner; the loser leaves the
     previous active snapshot in place.
+
+    ``extra_guards`` adds variables (bound) and ``extra_statements`` adds
+    statements to the same transaction, appended after the pointer updates and
+    run before the commit: the review and publication history a caller writes
+    for this publish commits with it or not at all.
     """
     parsed_corpus = parse_corpus_id(corpus_id)
     parsed_snapshot = parse_snapshot_id(snapshot_id)
@@ -1795,11 +1802,19 @@ async def publish_snapshot(
     variables["guard_scope"] = scope
     variables["guard_scope_sha256"] = sha256_text(canonical_json(scope))
     variables["guard_count"] = expected_item_count
+    for name, value in (extra_guards or {}).items():
+        if name in variables:
+            raise InvalidInputError(f"{name} is reserved by the publish transaction")
+        variables[name] = value
     # A source invalidation that commits after the reads above advances the
     # binding generation without moving the pointer, so it is re-checked here
     # too: publishing rows that cited a source deleted meanwhile is exactly
     # what the generation exists to prevent.
-    guarded = _pointer_guard(parsed_corpus, generation_step + pointer_condition) + body
+    guarded = (
+        _pointer_guard(parsed_corpus, generation_step + pointer_condition)
+        + body
+        + (" " + extra_statements if extra_statements else "")
+    )
     committed, detail, _ = await _transaction(
         "BEGIN TRANSACTION; " + guarded + " COMMIT TRANSACTION;", variables
     )

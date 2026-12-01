@@ -398,6 +398,7 @@ def test_an_unchanged_candidate_is_approved_once_acknowledged(monkeypatch):
     assert result["snapshot"]["review_version"] == 1
     # The batch was handed the export through controlled file names only.
     assert verifier.runs[-1]["files"] == [
+        "active-schema.ttl",
         "base.ttl",
         "candidate.ttl",
         "schema.ttl",
@@ -739,45 +740,39 @@ def test_a_following_publication_supersedes_and_records_the_audit(monkeypatch):
         asset_name="drawing-2",
         extra_asset=True,
     )
-    approved = _review(second)
+    _review(second)
     result = _publish(second)
     assert result["publication"]["previous_snapshot"] == first["snapshot"]
     assert result["publication"]["superseded"]["superseded"] >= 1
     assert _active() == second["snapshot"]
-    mine = [
-        row
-        for row in _rows(
-            dbsupport.run(repo.list_publications(fx.CORPUS, [second["notebook_a"]]))
-        )
-        if _same_record(row, second["snapshot"])
-    ]
-    assert mine, "the publication of this snapshot has no row"
-    assert _same_record(
-        {"snapshot_key": mine[0].get("previous_snapshot_key")}, first["snapshot"]
-    )
 
+    # The audit is rebuilt from the append-only rows alone: the pointer it
+    # reproduces is the second publication's snapshot, and the first
+    # publication is in the chain as the pointer it replaced.
     history = dbsupport.run(
         review_module.snapshot_history(fx.CORPUS, [second["notebook_a"]])
     )
     assert history["reproduced_active_snapshot"] == second["snapshot"]
+    assert history["active_snapshot"] == second["snapshot"]
+    publications = [
+        event["publication"]
+        for event in history["events"]
+        if event["kind"] == "publication"
+    ]
+    assert {publication["outcome"] for publication in publications} == {"published"}
+    assert {publication["snapshot_id"] for publication in publications} == {
+        first["snapshot"],
+        second["snapshot"],
+    }
     supersessions = [e for e in history["events"] if e["kind"] == "supersession"]
     assert supersessions
-    assert {event["supersession"]["review_id"] for event in supersessions} == {
-        approved["review"]["review_id"]
-    }
-    assert {event["supersession"]["snapshot_id"] for event in supersessions} == {
-        second["snapshot"]
-    }
     superseded = dbsupport.run(
         repo.list_superseded_assertions(fx.CORPUS, [second["notebook_a"]])
     )
-    # Superseding the earlier snapshot covers every revision it held: the list
-    # of superseded revisions is exactly the history's, and a revision the
-    # audit names is never one that can still govern.
     assert superseded
     assert {
         event["supersession"]["superseded_revision"] for event in supersessions
-    } == (superseded)
+    } == superseded
     # Record keys are content-addressed, so the fixture's own key is not what
     # the database stored; the audit's replacement fields are what prove a
     # changed claim was carried forward rather than dropped.

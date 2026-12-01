@@ -193,11 +193,22 @@ class ReviewInputs:
     candidate_record_digest: str
 
     def files(self) -> dict[str, bytes]:
-        """The candidate documents the verifier reads, under controlled names."""
+        """The documents the verifier reads, under controlled names.
+
+        The baseline's own ontology axioms are its own file: reasoning the
+        active snapshot under the *candidate's* axioms would report the
+        candidate's TBox change in both closures and hide it from the
+        comparison.
+        """
+        active_export = self.active_export
         return {
             "candidate.ttl": self.candidate_export.candidate.encode("utf-8"),
             "shapes.ttl": self.candidate_export.shapes.encode("utf-8"),
             "schema.ttl": self.candidate_export.schema.encode("utf-8"),
+            "base.ttl": self.base_bytes(),
+            "active-schema.ttl": (
+                active_export.schema.encode("utf-8") if active_export else b""
+            ),
         }
 
     def base_bytes(self) -> bytes:
@@ -249,14 +260,16 @@ def review_commands() -> list[VerifierCommand]:
     option set) but as four independent batches, because a plan needs the
     active store untouched and a SHACL run must not reason. The shared verifier
     already gives every invocation a fresh store; the file names are fixed here
-    so no record or claim text ever reaches a command line.
+    so no record or claim text ever reaches a command line. The two reasoning
+    batches load their own snapshot's axioms: ``base.ttl`` with
+    ``active-schema.ttl``, ``candidate.ttl`` with ``schema.ttl``.
     """
     return [
         VerifierCommand("load", ("base.ttl",)),
         VerifierCommand("plan", ("candidate.ttl",)),
         VerifierCommand("load", ("candidate.ttl",)),
         VerifierCommand("shacl", ("shapes.ttl",)),
-        VerifierCommand("load", ("base.ttl", "schema.ttl")),
+        VerifierCommand("load", ("base.ttl", "active-schema.ttl")),
         VerifierCommand("reason", ("--profile", PROFILE)),
         VerifierCommand("save", ("base-closure.ttl",)),
         VerifierCommand("load", ("candidate.ttl", "schema.ttl")),

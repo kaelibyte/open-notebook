@@ -145,9 +145,18 @@ def test_every_review_batch_loads_only_its_own_controlled_files() -> None:
         "candidate.ttl",
         "shapes.ttl",
         "schema.ttl",
+        "active-schema.ttl",
         "base-closure.ttl",
         "candidate-closure.ttl",
     }
+    # Each reasoning run loads its own snapshot's axioms, never the other
+    # snapshot's: a changed TBox has to show up as a changed conclusion.
+    loads = [
+        command.args
+        for command in commands
+        if command.command == "load" and len(command.args) > 1
+    ]
+    assert loads == [("base.ttl", "active-schema.ttl"), ("candidate.ttl", "schema.ttl")]
     assert sr.REQUIRED_CHECKS == (
         "plan",
         "shacl",
