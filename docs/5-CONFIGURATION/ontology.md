@@ -208,7 +208,8 @@ column labels, footnotes and figure references, and a bounding box. So that a
 citation opens the right place:
 
 - A running header, footer, repeated legal notice or page furniture is not
-  content and never becomes a segment.
+  content and never becomes a segment. Only the page margins are furniture:
+  a requirement quoted again in the body of another page stays in both.
 - A decimal in running text (`0.8 mm`, `120.5 mm`) is a measurement, not a
   clause; a number is a clause when it continues the document's numbering.
 - A merged table cell is recorded once and marked, never repeated as a value.

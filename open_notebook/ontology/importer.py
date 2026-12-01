@@ -716,10 +716,12 @@ async def _process_entry(
         existing = await _recover_unbound_source(options.corpus, digest, entry.key)
     matched_existing = existing is not None and existing.sha256 == digest
     result: ExtractionResult | None = None
-    if matched_existing and staged_extraction == "missing":
+    if matched_existing and staged_extraction in ("missing", "partial"):
         # An earlier attempt wrote the Source but did not finish staging. The
         # stored extract is still this importer's, so it is re-staged instead
-        # of being read again, and the extraction becomes complete.
+        # of being read again. A complete extraction is never deleted: a
+        # replay stages its records over the existing ones, and a snapshot
+        # that has since been published must keep every row it published.
         assert existing is not None
         stored = await _source_row(existing.id)
         if stored and stored_extract_matches(
@@ -851,10 +853,11 @@ async def _process_entry(
         return _EntryResult(report=report, items=items)
     batches = _split_batches(items)
     try:
-        # A replay of a partial attempt starts from an empty extraction, so it
-        # either completes or leaves nothing that claims to be complete.
-        await _clear_extraction(report.extraction_key or "")
         for offset, batch in enumerate(batches):
+            completed = offset == len(batches) - 1
+            batch = _with_extraction_status(
+                batch, "complete" if completed else "staging"
+            )
             await ontology_repository.stage_batch(
                 options.corpus,
                 list(options.notebook_ids),
@@ -882,19 +885,25 @@ async def _process_entry(
     return _EntryResult(report=report, items=items, batches=len(batches))
 
 
-async def _clear_extraction(extraction_id: str) -> None:
-    """Drop an interrupted attempt's extraction row so its segments can land.
+def _with_extraction_status(
+    batch: Sequence[StagedItem], status: str
+) -> list[StagedItem]:
+    """A batch whose extraction record carries ``status``.
 
-    The segments of a partial batch are keyed by their own content, so a
-    replay upserts them; the extraction row is a single record keyed by the
-    asset, so re-staging it is safe once the segment rows are known.
+    A document larger than one transaction writes its extraction before its
+    last segments. Until that final batch commits the extraction is
+    ``staging``, so an interrupted import never leaves a record that claims to
+    be complete over a partial segment set.
     """
-    if not extraction_id:
-        return
-    await _query(
-        "DELETE type::thing($table, $ident);",
-        {"table": "ontology_extraction", "ident": _ident(extraction_id)},
-    )
+    result: list[StagedItem] = []
+    for item in batch:
+        if item.table == "ontology_extraction":
+            record = dict(item.record)
+            record["status"] = status
+            result.append(StagedItem(item.table, record, key=item.key))
+        else:
+            result.append(item)
+    return result
 
 
 def _split_batches(items: Sequence[StagedItem]) -> list[list[StagedItem]]:
@@ -905,6 +914,12 @@ def _split_batches(items: Sequence[StagedItem]) -> list[list[StagedItem]]:
     segments. Every batch is applied in order under the snapshot's staged
     guard, so a failure mid-way leaves the snapshot alone until the item is
     retried and its records are replayed by key.
+
+    A document whose extraction is marked complete leads with it in every
+    batch. A staged write is ``MERGE`` keyed by content, so a different status
+    would address a different row; repeating the complete record in each
+    batch keeps one extraction row and lets the last batch settle its final
+    state.
     """
     head = list(items[:3])
     segments = list(items[3:])
@@ -913,7 +928,7 @@ def _split_batches(items: Sequence[StagedItem]) -> list[list[StagedItem]]:
     batches: list[list[StagedItem]] = []
     for offset in range(0, len(segments), MAX_SEGMENTS_PER_BATCH):
         chunk = segments[offset : offset + MAX_SEGMENTS_PER_BATCH]
-        batches.append((head + chunk) if offset == 0 else chunk)
+        batches.append(head + chunk)
     return batches
 
 
@@ -1041,12 +1056,16 @@ async def _staged_extraction(corpus: str, extraction_id: str) -> str:
         return "missing"
     extraction = _first_row(
         await _query(
-            "SELECT segment_count, source FROM type::thing($table, $ident);",
+            "SELECT segment_count, source, status FROM type::thing($table, $ident);",
             {"table": "ontology_extraction", "ident": _ident(extraction_id)},
         )
     )
     if extraction is None:
         return "missing"
+    if extraction.get("status") not in (None, "complete"):
+        # The record states it is still being written: the last batch of a
+        # large document never committed, whatever rows did land.
+        return "partial"
     expected = int(extraction.get("segment_count") or 0)
     counted = await _query(
         "SELECT VALUE id FROM ontology_segment WHERE source = type::thing('source', $ident);",

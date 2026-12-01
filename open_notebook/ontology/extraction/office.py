@@ -279,11 +279,24 @@ def _table_segments(document: Any) -> list[Segment]:
     """One segment per table cell, with its row, column and merge labels."""
     segments: list[Segment] = []
     for table_index, table in enumerate(document.tables, start=1):
-        rows = list(table.rows)
-        if not rows:
-            continue
-        caption = _nearest_caption(document, table)
-        table_label = caption or f"table {table_index}"
+        segments.extend(
+            _table_segment_rows(
+                table,
+                caption=_nearest_caption(document, table),
+                fallback_label=f"table {table_index}",
+            )
+        )
+    return segments
+
+
+def _table_segment_rows(
+    table: Any, *, caption: str | None, fallback_label: str
+) -> list[Segment]:
+    """The row segments of one table."""
+    segments: list[Segment] = []
+    rows = list(table.rows)
+    if rows:
+        table_label = caption or fallback_label
         header = _header_columns(rows[0])
         # Rows in the document may declare fewer cells than the grid holds;
         # the header row is the widest and sets the column labels.
@@ -323,6 +336,36 @@ def _table_segments(document: Any) -> list[Segment]:
                     )
                 )
     return segments
+
+
+def _body_items(document: Any) -> list[tuple[str, Any]]:
+    """The document body in reading order: paragraphs and tables interleaved.
+
+    ``document.paragraphs`` and ``document.tables`` are separate lists, so
+    emitting one then the other moves every table to the end and away from
+    the clause and caption that introduce it. The body's own children keep
+    their original order; a table nested in a cell is not a body child.
+    """
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
+    items: list[tuple[str, Any]] = []
+    for child in document.element.body.iterchildren():
+        tag = str(child.tag)
+        if tag.endswith("}p"):
+            items.append(("paragraph", Paragraph(child, document)))
+        elif tag.endswith("}tbl") and not _is_nested_table(child):
+            items.append(("table", Table(child, document)))
+    return items
+
+
+def _is_nested_table(element: Any) -> bool:
+    parent = element.getparent()
+    while parent is not None:
+        if str(parent.tag).endswith("}tc"):
+            return True
+        parent = parent.getparent()
+    return False
 
 
 def _nearest_caption(document: Any, table: Any) -> str | None:
@@ -421,7 +464,22 @@ async def extract_docx(path: Path, *, scratch: Path | None = None) -> Extraction
 
     segments: list[Segment] = []
     current_clause: str | None = None
-    for paragraph in paragraphs:
+    table_index = 0
+    for kind_name, item in _body_items(document):
+        if kind_name == "table":
+            # The table is emitted where the document puts it, with its rows
+            # labelled by the caption next to it and the clause in force.
+            table_index += 1
+            caption = _nearest_caption(document, item)
+            table_rows = _table_segment_rows(
+                item, caption=caption, fallback_label=f"table {table_index}"
+            )
+            for row in table_rows:
+                if current_clause and row.locator.get("clause") is None:
+                    row.locator["clause"] = current_clause
+            segments.extend(table_rows)
+            continue
+        paragraph = item
         text = clean_text(paragraph.text)
         if not text:
             continue
@@ -469,7 +527,6 @@ async def extract_docx(path: Path, *, scratch: Path | None = None) -> Extraction
             locator["clause"] = current_clause
         segments.append(Segment(ordinal=0, kind=kind, text=text, locator=locator))
 
-    segments.extend(_table_segments(document))
     segments.extend(_footnotes(document))
     if not segments:
         raise ExtractionFailed("empty_document", "the document has no readable text")

@@ -252,6 +252,51 @@ def test_a_document_larger_than_one_transaction_imports_whole(surreal, tmp_path)
     assert _count("ontology_segment") == 401
 
 
+def test_an_interrupted_large_document_is_never_marked_complete(surreal, tmp_path):
+    """A later batch that fails leaves the extraction visibly incomplete."""
+    from open_notebook.ontology import repository as ontology_repo
+
+    seed = _seed()
+    (tmp_path / "split.txt").write_text("Split document\n", encoding="utf-8")
+    manifest = _manifest([{"key": "split.txt"}])
+    original = ontology_repo.stage_batch.calls if False else None  # noqa: F841
+    real_stage = ontology_repo.stage_batch
+    calls = {"count": 0}
+
+    async def fail_second(*args, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise ontology_repo.PublishConflict(
+                "snapshot is no longer staged", kind="snapshot_not_staged"
+            )
+        return await real_stage(*args, **kwargs)
+
+    importer.ontology_repository.stage_batch = fail_second  # type: ignore[assignment]
+    try:
+        job = _run(
+            tmp_path,
+            manifest,
+            _options(seed),
+            extract=_many_segment_extract(401),
+        )
+    finally:
+        importer.ontology_repository.stage_batch = real_stage  # type: ignore[assignment]
+    item = _items_by_key(job)["split.txt"]
+    assert item["outcome"] == "failed"
+    # The first batch did not claim completion: the extraction says staging.
+    rows = dbsupport.query("SELECT status, segment_count FROM ontology_extraction;")
+    assert rows and rows[0]["status"] == "staging"
+    partial = dbsupport.run(
+        importer._staged_extraction(
+            CORPUS,
+            dbsupport.query("SELECT extraction_key FROM ontology_extraction;")[0][
+                "extraction_key"
+            ],
+        )
+    )
+    assert partial == "partial"
+
+
 def test_a_failed_document_leaves_no_source_behind(surreal, tmp_path):
     """An item that cannot be staged must not stay linked to its notebook."""
     from open_notebook.ontology.extraction import ExtractionFailed

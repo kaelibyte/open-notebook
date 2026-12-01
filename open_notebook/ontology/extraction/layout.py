@@ -268,15 +268,21 @@ def furniture_key(line: Line) -> FurnitureKey:
 def repeating_lines(
     pages: Sequence[Sequence[Line]], *, minimum: int = 2
 ) -> set[FurnitureKey]:
-    """Lines that appear on at least ``minimum`` pages.
+    """Page furniture: margin lines that appear on at least ``minimum`` pages.
 
-    A line on a single page is content: a first-page title, a footnote, a
-    table caption. A line repeated across pages is a running header, a running
-    footer, or a legal notice printed at the foot of every page.
+    Only the top and bottom bands are considered. A line on a single page is
+    content (a first-page title, a footnote, a table caption), and a line
+    repeated inside the page body is content too: a requirement quoted in two
+    sections must stay addressable in both, so body text never becomes
+    furniture however often it repeats.
     """
     counts: dict[FurnitureKey, int] = {}
     for lines in pages:
-        for key in {furniture_key(line) for line in lines if line.text.strip()}:
+        for key in {
+            furniture_key(line)
+            for line in lines
+            if line.text.strip() and line.in_band()
+        }:
             counts[key] = counts.get(key, 0) + 1
     return {key for key, count in counts.items() if count >= minimum}
 

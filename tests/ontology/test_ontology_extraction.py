@@ -167,6 +167,35 @@ def test_ocr_is_used_only_for_pages_without_a_text_layer(tmp_path, monkeypatch):
     assert result.metadata["ocr_pages"] == 1
 
 
+def test_a_requirement_repeated_on_two_pages_stays_in_both(tmp_path):
+    """Body text that repeats across pages is content, not page furniture.
+
+    Only the margin bands carry running headers and footers; a requirement
+    quoted in two sections must stay addressable in both places.
+    """
+    requirement = "The hose shall withstand 120 C for 1000 h."
+    page_one = _text_ops(
+        [
+            (72, 80, "4.2  Temperature", 14),
+            (72, 110, requirement),
+            (288, 760, "- 1 -", 9),
+        ]
+    )
+    page_two = _text_ops(
+        [
+            (72, 80, "7.2  Repeat test", 14),
+            (72, 110, requirement),
+            (288, 760, "- 2 -", 9),
+        ]
+    )
+    result = _extract(build_pdf([page_one, page_two], tmp_path / "repeat.pdf"))
+    occurrences = [
+        segment for segment in result.segments if requirement in segment.text
+    ]
+    assert [segment.locator["page"] for segment in occurrences] == [1, 2]
+    assert [segment.locator["clause"] for segment in occurrences] == ["4.2", "7.2"]
+
+
 def test_a_scanned_page_is_never_dropped_silently(tmp_path, monkeypatch):
     """A mixed document with an unreadable page is a failure, not a success.
 
@@ -274,6 +303,48 @@ def test_a_merged_data_cell_keeps_the_grid_column_of_later_cells(tmp_path):
     data = next(row for row in rows if "12 Nm" in row.text)
     assert data.locator["column"] == "Torque"
     assert data.locator["column_index"] == 3
+
+
+def test_docx_tables_keep_their_place_in_the_document(tmp_path):
+    """A table between two paragraphs stays between them in the text."""
+    import docx
+
+    path = tmp_path / "ordered.docx"
+    path.write_bytes(
+        docx_bytes(
+            [
+                ("Heading 1", "4.2 Dimensions"),
+                ("Normal", "Intro to the table."),
+                ("Normal", "After the table."),
+            ],
+            table=[["Size", "Torque"], ["DN8", "12 Nm"]],
+            merged_header=False,
+        )
+    )
+    # Move the table up so it sits between the two paragraphs, as Word does.
+    document = docx.Document(str(path))
+    body = document.element.body
+    table = next(
+        child for child in body.iterchildren() if str(child.tag).endswith("}tbl")
+    )
+    body.remove(table)
+    second = [child for child in body.iterchildren() if str(child.tag).endswith("}p")][
+        1
+    ]
+    second.addnext(table)
+    document.save(str(path))
+
+    result = asyncio.run(extract_docx(path))
+    texts = [segment.text for segment in result.segments]
+    intro = texts.index("Intro to the table.")
+    after = texts.index("After the table.")
+    table_start = next(
+        index
+        for index, segment in enumerate(result.segments)
+        if segment.kind == "table_row"
+    )
+    assert intro < table_start < after
+    assert result.text.index("Size: DN8") < result.text.index("After the table.")
 
 
 def test_legacy_office_conversion_uses_a_directory_that_is_removed(
