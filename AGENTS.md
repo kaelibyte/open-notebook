@@ -35,6 +35,29 @@ Or all at once: `make start-all` (status: `make status`, stop: `make stop-all`).
 - **Every user-visible change adds a CHANGELOG entry** under `## [Unreleased]`, in the one section for its type (`### Added` / `### Changed` / `### Deprecated` / `### Removed` / `### Fixed` / `### Security`); never create a duplicate section. Details: [contributing.md](docs/7-DEVELOPMENT/contributing.md#changelog).
 - Maintainer profile lives in `.maintainer/`; do not run release, triage or discussions workflows without it.
 
+## Pull request review
+
+- Read the PR description, linked issue, and applicable `AGENTS.md` files. Review
+  the PR diff against its target branch at the reviewed commit SHA. Follow
+  changed behavior through its callers, tests, and data contracts.
+- Prioritize correctness, regressions, security, data integrity, and
+  maintainability. Check that the implementation meets the acceptance criteria
+  and preserves existing behavior outside the requested change. Focus on risks
+  introduced or exposed by the PR. Skip subjective style comments.
+- Follow cross-layer changes through Next.js, FastAPI, the worker, and SurrealDB
+  where relevant. Check API responses and error handling, upgrades from existing
+  data, duplicate effects on worker retry, credential exposure, and frontend
+  locale coverage. Verify the required CHANGELOG entry for user-visible changes.
+- Use CI results for the reviewed SHA and run focused, read-only checks where
+  they help confirm a finding. Use the commands in the contributing guide.
+  Check that regression tests exercise the changed behavior and its failure
+  paths. Report which checks passed, failed, or could not run.
+- Put findings first, in severity order. Anchor each finding to the smallest
+  relevant changed line. Explain the triggering condition, concrete impact, and
+  expected behavior. Flag missing tests when you can name the regression they
+  would catch. If there are no actionable findings, say so and list any
+  verification gaps.
+
 ## Where to look
 
 | Need | Location |
