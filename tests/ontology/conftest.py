@@ -15,6 +15,7 @@ import secrets
 import shutil
 import socket
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,13 +43,26 @@ def _free_port() -> int:
         return int(listener.getsockname()[1])
 
 
+def _accepts_connections(port: int) -> bool:
+    # A listening socket answers a TCP connect before its server is ready to
+    # speak HTTP, and an empty handshake closes the websocket client with
+    # "did not receive a valid HTTP response". Only a complete response to a
+    # request counts, so the fixture never hands out a server mid-startup.
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as probe:
+            probe.sendall(
+                b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            )
+            return probe.recv(16).startswith(b"HTTP/1.")
+    except OSError:
+        return False
+
+
 def _wait_reachable(port: int, timeout: float = 30.0) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-            probe.settimeout(0.5)
-            if probe.connect_ex(("127.0.0.1", port)) == 0:
-                return True
+        if _accepts_connections(port):
+            return True
         time.sleep(0.2)
     return False
 
@@ -67,6 +81,27 @@ class SurrealServer:
                 self.process.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 self.process.kill()
+
+
+def _startup_failure(log_path: Path) -> str:
+    """Missing prerequisites skip; a container that starts and dies is a failure.
+
+    The suite now starts the server before running, so a server that exits
+    after accepting its port (an unsupported kernel feature, a bad command)
+    can no longer be written off as "Docker is unavailable": every test then
+    fails on its first connection with the server's own reason next to it.
+    """
+    try:
+        output = log_path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        output = ""
+    message = f"The pinned {IMAGE} exited during startup"
+    if output:
+        message = f"{message}: {output[-2000:]}"
+    log_path.unlink(missing_ok=True)
+    if _required():
+        pytest.fail(message)
+    pytest.skip(message)
 
 
 @pytest.fixture(scope="session")
@@ -100,6 +135,8 @@ def surreal_server() -> Iterator[SurrealServer]:
     port = _free_port()
     password = secrets.token_hex(8)
     name = f"ontology-db-{secrets.token_hex(4)}"
+    log_path = Path(tempfile.gettempdir()) / f"{name}.log"
+    log = log_path.open("w")
     process = subprocess.Popen(
         [
             "docker",
@@ -117,8 +154,8 @@ def surreal_server() -> Iterator[SurrealServer]:
             password,
             "memory",
         ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=log,
+        stderr=subprocess.STDOUT,
     )
     server = SurrealServer(
         url=f"ws://127.0.0.1:{port}/rpc",
@@ -129,10 +166,11 @@ def surreal_server() -> Iterator[SurrealServer]:
     try:
         if not _wait_reachable(port):
             process.kill()
-            _missing("The SurrealDB container did not accept connections")
+            _missing(_startup_failure(log_path))
         yield server
     finally:
         server.stop()
+        log.close()
         subprocess.run(
             ["docker", "rm", "-f", name],
             capture_output=True,

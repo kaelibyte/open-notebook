@@ -33,7 +33,12 @@ jobs:
         run: uv sync
 
       - name: Run tests with coverage
-        run: uv run pytest tests/ -v --cov=open_notebook --cov=api --cov-report=term-missing --cov-report=xml
+        # Tee keeps the report on stdout and in a file. When the ontology
+        # fixture cannot start its SurrealDB it says why in the summary, and
+        # this makes that reason appear on the run page, not only in a log.
+        run: |
+          set -o pipefail
+          uv run pytest tests/ -v --cov=open_notebook --cov=api --cov-report=term-missing --cov-report=xml 2>&1 | tee pytest.log
 
       - name: Upload coverage artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
