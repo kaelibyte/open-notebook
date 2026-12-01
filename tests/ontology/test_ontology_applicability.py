@@ -318,6 +318,78 @@ def test_test_conditions_on_the_right_side_alone_are_reported():
     )
 
 
+def test_an_unknown_test_condition_is_not_a_shared_value():
+    # "unknown" twice says nothing either side proved; two limits measured to
+    # no stated test temperature are not comparable.
+    left = _requirement(name="a")
+    right = _requirement(
+        name="b", stated="170 °C", comparators=fx.comparator("max", "at most")
+    )
+    for side in (left, right):
+        side["revision"]["metadata"]["test"] = {"conditions": []}
+        side["revision"]["metadata"]["test_conditions"] = [
+            {
+                "parameter": "temperature",
+                "value": {"kind": "unknown", "raw": "unknown"},
+            }
+        ]
+
+    result = _pair(left, right)
+
+    assert result["outcome"] == cmp.INCOMPARABLE
+
+
+def test_a_stated_tolerance_widens_the_value_it_qualifies():
+    left = _requirement(
+        name="a",
+        statement="The hose shall withstand 150 °C ± 10.",
+        stated="150 °C",
+    )
+    left["revision"]["metadata"]["value"]["tolerance"] = 10.0
+    right = _requirement(
+        name="b",
+        statement="The hose shall withstand 145 °C.",
+        stated="120 °C",
+    )
+
+    result = _pair(left, right)
+
+    # 105 N·m lies inside 100 ± 10, so the two do not contradict.
+    assert result["outcome"] != cmp.CONTRADICTION
+
+
+def test_two_dimension_fields_are_not_one_scope():
+    left = _requirement(applies_to=[fx.dn_condition("16")])
+    right = _requirement(applies_to=[_outer_diameter_condition()])
+
+    result = _pair(left, right)
+
+    assert result["outcome"] == cmp.DIFFERENT
+    assert any(
+        check["check"] == "scope" and not check["passed"] for check in result["checks"]
+    )
+
+
+def _outer_diameter_condition():
+    return {
+        "parameter": "dimension",
+        "operator": "eq",
+        "value": {
+            "kind": "number",
+            "raw": "16 mm",
+            "number": 16.0,
+            "unit": "mm",
+            "dimension": "length",
+            "normalized": 16.0,
+            "normalized_unit": "mm",
+            "comparable": True,
+            "note": None,
+        },
+        "raw": "for an outer diameter of 16 mm",
+        "field": "outer_diameter",
+    }
+
+
 def app_condition_temperature():
     """``When the ambient temperature exceeds 150 °C`` as a scope condition."""
     return {

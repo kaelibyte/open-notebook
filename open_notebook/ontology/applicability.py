@@ -200,6 +200,8 @@ class Typed:
     note: str | None = None
     #: The dimension field a profile states this value under.
     field: str | None = None
+    #: The half-width a stated tolerance gives a value (``100 ± 10 N·m``).
+    tolerance: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -911,6 +913,21 @@ def _canonical(value: Any) -> Any:
     return value
 
 
+def _tolerance_value(raw: Any) -> float | None:
+    """The half-width a claim normalizer recorded for a value (``± 10``)."""
+    if isinstance(raw, Mapping):
+        raw = raw.get("number") if raw.get("number") is not None else raw.get("raw")
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        return abs(float(raw))
+    if isinstance(raw, str):
+        typed = typed_number(raw)
+        if typed is not None and typed.number is not None:
+            return abs(typed.number)
+    return None
+
+
 def profile_typed(raw: Any) -> Typed | None:
     """A stated value as a typed value.
 
@@ -940,6 +957,9 @@ def profile_typed(raw: Any) -> Typed | None:
                 normalized=raw.get("normalized"),
                 normalized_unit=raw.get("normalized_unit"),
                 note=raw.get("note"),
+                # ``100 ± 10 N·m`` keeps its tolerance: the interval the value
+                # accepts, not a point.
+                tolerance=_tolerance_value(raw.get("tolerance")),
             )
         else:
             typed = profile_typed(raw.get("value"))  # type: ignore[assignment]

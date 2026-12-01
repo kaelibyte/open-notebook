@@ -289,6 +289,11 @@ def _interval(stated: StatedValue) -> tuple[float | None, float | None, Typed] |
     if operator == "min":
         return value, None, typed
     if operator in ("eq", "target"):
+        # "100 ± 10" is the interval 90 to 110, not the point 100: a tolerance
+        # the source states is part of what the requirement accepts.
+        tolerance = _tolerance_of(stated)
+        if tolerance:
+            return value - tolerance, value + tolerance, typed
         return value, value, typed
     if operator == "range":
         bounds = range_bounds(typed)
@@ -331,6 +336,30 @@ def _same(
     return abs(left[0] - right[0]) <= 1e-9 * max(1.0, abs(right[0])) and abs(
         left[1] - right[1]
     ) <= 1e-9 * max(1.0, abs(right[1]))
+
+
+def _dimension_kind(condition: RequirementCondition) -> str:
+    """Which dimension a condition constrains (``nominal_size``, ``outer_diameter``)."""
+    typed = condition.value
+    if typed.field:
+        return normalise_term(typed.field)
+    if typed.raw:
+        named = typed.raw.strip()
+        if not re.search(r"\d", named):
+            return normalise_term(named)
+    return "dimension"
+
+
+def _tolerance_of(stated: StatedValue) -> float | None:
+    """The stated half-width of a value (``100 ± 10``), in its base unit."""
+    typed = stated.typed
+    if typed is None or not typed.tolerance:
+        return None
+    if typed.dimension is None or not typed.number:
+        return abs(typed.tolerance)
+    # A tolerance is read in the same base unit as the value it qualifies.
+    ratio = (typed.normalized or 0.0) / typed.number
+    return abs(typed.tolerance * ratio)
 
 
 def _units_compare(left: Typed, right: Typed) -> bool:
@@ -472,6 +501,14 @@ def _condition_value_matches(
     scopes whichever order they are given in.
     """
     if left.value.kind != "number" or right.value.kind != "number":
+        if left.value.kind in ("unknown", "unresolved", "raw") or right.value.kind in (
+            "unknown",
+            "unresolved",
+            "raw",
+        ):
+            # Two requirements that both do not state a test setting say
+            # nothing comparable: "unknown" twice is not one shared value.
+            return None
         return normalise_term(left.value.raw) == normalise_term(right.value.raw)
     if not _units_compare(left.value, right.value):
         return None
@@ -566,15 +603,25 @@ def _conditions_compatible(
                     f"the {condition.parameter} conditions differ "
                     f"({condition.value.raw!r} and {other.value.raw!r})",
                 )
+
+    def same(subject: RequirementCondition, other: RequirementCondition) -> bool:
+        if subject.parameter != other.parameter:
+            return False
+        if subject.parameter != "dimension":
+            return True
+        # ``outer_diameter = 20 mm`` and ``inner_diameter = 20 mm`` are not one
+        # condition, whichever order the two requirements are given in.
+        return _dimension_kind(subject) == _dimension_kind(other)
+
     for condition in left:
-        if not any(other.parameter == condition.parameter for other in right):
+        if not any(same(condition, other) for other in right):
             return (
                 False,
                 f"only one side states the {condition.parameter} condition, "
                 "so one requirement is scoped more narrowly than the other",
             )
     for other in right:
-        if not any(condition.parameter == other.parameter for condition in left):
+        if not any(same(other, condition) for condition in left):
             return (
                 False,
                 f"only one side states the {other.parameter} condition, "

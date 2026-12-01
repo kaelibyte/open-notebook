@@ -2185,7 +2185,9 @@ async def append_matrix(
     try:
         await _create_matrix_record(
             "CREATE type::thing($_m_table, $_m_ident) SET "
-            "matrix_id = $_m_id, "
+            # ``key`` is a required field on the migrated table; the record id
+            # does not fill it.
+            "key = $_m_id, matrix_id = $_m_id, "
             "corpus = type::thing($_m_corpus_table, $_m_corpus_ident), "
             "snapshot = type::thing($_m_snapshot_table, $_m_snapshot_ident), "
             "snapshot_key = $_m_snapshot_key, "
