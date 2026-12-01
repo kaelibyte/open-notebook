@@ -4,7 +4,9 @@
 # Installs the OPT-IN heavy extraction runtimes (marker, Docling, Crawl4AI local)
 # when the operator enables them via env vars, then hands off to CMD (supervisord).
 #
-#   OPEN_NOTEBOOK_ENABLE_MARKER=true    -> marker-pdf  (default local PDF engine)
+#   OPEN_NOTEBOOK_ENABLE_MARKER=true    -> marker-pdf  (local PDF engine; bake it
+#                                          into the image instead with the
+#                                          Dockerfile build arg of the same name)
 #   OPEN_NOTEBOOK_ENABLE_DOCLING=true   -> content-core[docling]  (Docling engine, OCR, image sources)
 #   OPEN_NOTEBOOK_ENABLE_CRAWL4AI=true  -> content-core[crawl4ai] + Chromium  (local JS rendering)
 #
@@ -64,20 +66,32 @@ mkdir -p "${UV_CACHE_DIR:-/app/data/.cache/uv}" \
 CCORE_VERSION="$(ccore_version)"
 
 # ---------------------------------------------------------------------------
-# marker (default PDF engine)
+# marker (local PDF engine)
 # ---------------------------------------------------------------------------
-if is_true "$OPEN_NOTEBOOK_ENABLE_MARKER"; then
-    if has_module marker; then
+# The image can bake marker-pdf with the Dockerfile build arg
+# OPEN_NOTEBOOK_ENABLE_MARKER (see the Dockerfile), which also leaves the
+# /app/.marker-baked stamp. A baked image keeps the engine available for every
+# container whatever its runtime variables say; a stale explicit
+# OPEN_NOTEBOOK_ENABLE_MARKER=false in a compose file cannot strip the
+# capability the image was built with. The install below is for images built
+# without the argument.
+MARKER_BAKED_STAMP="/app/.marker-baked"
+if has_module marker; then
+    if [ -f "$MARKER_BAKED_STAMP" ]; then
+        log "marker-pdf is baked into this image; the marker PDF engine is available."
+    elif is_true "$OPEN_NOTEBOOK_ENABLE_MARKER"; then
         log "marker already installed; skipping."
     else
-        log "Installing marker-pdf (first start; models download on first extraction)..."
-        # Pinned to the 2.2.x line: the adapter calls PdfConverter,
-        # create_model_dict and text_from_rendered, which a major could change.
-        if uv pip install --python "$VENV_PY" "marker-pdf>=2.2.1,<2.3"; then
-            log "marker installed. The marker PDF engine is now available."
-        else
-            log "WARNING: marker install FAILED. Booting without it — PDFs will fall back to MinerU (if configured) or content-core. Fix connectivity and restart to retry."
-        fi
+        log "marker-pdf is installed; the marker PDF engine is available."
+    fi
+elif is_true "$OPEN_NOTEBOOK_ENABLE_MARKER"; then
+    log "Installing marker-pdf (first start; models download on first extraction)..."
+    # Pinned to the 2.2.x line: the adapter calls PdfConverter,
+    # create_model_dict and text_from_rendered, which a major could change.
+    if uv pip install --python "$VENV_PY" "marker-pdf>=2.2.1,<2.3"; then
+        log "marker installed. The marker PDF engine is now available."
+    else
+        log "WARNING: marker install FAILED. Booting without it — PDFs will fall back to MinerU (if configured) or content-core. Fix connectivity and restart to retry, or build the image with --build-arg OPEN_NOTEBOOK_ENABLE_MARKER=true to bake it in."
     fi
 fi
 

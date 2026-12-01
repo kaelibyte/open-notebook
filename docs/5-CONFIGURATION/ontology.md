@@ -265,6 +265,57 @@ The generic source-parsing path is not run again for a file the importer
 handled: serving the file reuses the stored extract while its provenance still
 matches the file on disk.
 
+### Editions and engineering claims (issue #20)
+
+An import can also read what each document *is* and what it *states*. That
+pass is off by default and belongs to corpora that want it; it produces
+catalogue and claim records next to the segments, never an approved
+requirement.
+
+- **The edition.** A file name, the document's own title block and the
+  metadata an operator states are reconciled. The family (issuer and
+  designation, including a type suffix such as `SAE J20R3`), the edition
+  (`ISO 1402:2019`), the release or draft state, the language and any
+  revision are kept as separate fields. A disagreement is not resolved by
+  preference: the file's reading, the document's reading and the stated
+  metadata are all recorded, and the representation gets an open
+  `edition_check` gap naming every field that disagrees. A revision word on
+  its own (`Rev 3`) names no dated edition and is never used as one.
+- **References.** Each statement's mentions of other designations are typed
+  as normative (the statement depends on it: "in accordance with"), informative
+  ("see … for guidance") or supersession ("supersedes", "replaced by"), and a
+  mention nobody's wording decides stays `unclassified` and is never
+  governing. A reference to a dated edition this corpus does not hold is an
+  explicit gap: a held newer edition never stands in for it. An undated
+  reference points at its family, lists the held editions as candidates and
+  binds none of them, and `usage_summary` reports what each designation is
+  cited for.
+- **Claims.** Each clause and table row becomes a candidate assertion
+  (`review_state: unreviewed`) with its value, unit, comparator, test
+  conditions, applicability conditions and source locator. A dash, `unknown`,
+  `TBD`, `N/A` and zero are five different values; units convert only within
+  their dimension (pressure, temperature, length, torque, time, mass flow,
+  force), and a unit nobody declared is kept as written and marked
+  `comparable: false`. A cell value keeps its row, column, page, test
+  condition and footnote, and a footnote that qualifies the value ("Only for
+  DN16") becomes an explicit condition instead of being dropped. A
+  supplier claim, a lab observation, a departure and an engineering
+  resolution are evidence and never obligations. A claim's identity is its
+  requirement text; its revision identity covers the semantic content and its
+  evidence, so a changed limit or test condition is a new revision rather
+  than an approval that silently carries over.
+- **The legacy seed.** A collection imported from the pre-ontology seed
+  document maps every legacy id to a stable native id, stages its claims and
+  references as candidates with their provenance, and reports three lists:
+  the identities it preserved, the drafts a reviewer must settle, and the
+  evidence that stayed unresolved (a claim with no Source, a reference to a
+  document nobody holds).
+
+The import report's per-item `normalization` block and the staged records are
+what a reviewer reads; nothing in this pass approves an assertion or makes
+one govern an applicability decision. Review and publication of these records
+are subsequent steps.
+
 ### What an imported Source contains, and what users can open
 
 An imported Source holds the extracted text and its locators; it is not a copy

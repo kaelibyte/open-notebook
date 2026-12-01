@@ -134,7 +134,11 @@ _PROVIDER_SPECS: Tuple[ProviderSpec, ...] = (
         display_name="DeepSeek",
         modalities=_LANGUAGE_ONLY,
         required_env=("DEEPSEEK_API_KEY",),
-        test_model="deepseek-chat",
+        # The cheapest model DeepSeek currently serves. Retired names
+        # (deepseek-chat, deepseek-reasoner, deepseek-coder) are refused by the
+        # API with "The supported API model names are ...", which turned the
+        # provider connection test into a confusing failure.
+        test_model="deepseek-flash",
         docs_url="https://platform.deepseek.com/api_keys",
         openai_compat_discovery_url="https://api.deepseek.com/models",
     ),

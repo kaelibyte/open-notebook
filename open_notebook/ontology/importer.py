@@ -39,6 +39,7 @@ from open_notebook.database.repository import (
     ensure_record_id,
 )
 from open_notebook.exceptions import InvalidInputError, NotFoundError
+from open_notebook.ontology import catalog
 from open_notebook.ontology import repository as ontology_repository
 from open_notebook.ontology.extraction import (
     EXTRACTION_VERSION,
@@ -62,6 +63,10 @@ from open_notebook.ontology.manifest import (
     scan_inventory,
 )
 from open_notebook.ontology.models import StagedItem, canonical_json, make_key
+from open_notebook.ontology.normalize import (
+    NormalizedDocument,
+    normalize_document,
+)
 from open_notebook.ontology.source_store import (
     stored_extract_matches,
     stored_extract_record,
@@ -74,6 +79,11 @@ MAX_SEGMENTS_PER_BATCH = 400
 
 #: A Source title long enough to read in a list, bounded for the database.
 MAX_TITLE_LENGTH = 200
+
+#: Records (segments and normalized claims together) one transaction carries:
+#: the repository refuses a batch of more than 500, and the head of a document
+#: (its asset, binding and extraction) is part of every batch.
+MAX_RECORDS_PER_BATCH = 400
 
 #: Item outcomes an operator sees.
 CREATED = "created"
@@ -106,6 +116,18 @@ class ImportOptions:
     dry_run: bool = False
     body: str | None = None
     extraction: ExtractionOptions = field(default_factory=ExtractionOptions)
+    #: Opt in to the edition and claim records issue #20 reads from an
+    #: extract. Off by default: the records are a second pass over the
+    #: document and belong to the corpora that want them.
+    normalize_claims: bool = False
+    #: A printed table label mapped to the property a reviewer agreed on.
+    terminology: dict[str, str] = field(default_factory=dict)
+    #: What the operator states about the documents' editions, by manifest key.
+    edition_metadata: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: The edition claims and other representations the corpus holds, so a
+    #: dated reference resolves only to an edition this corpus actually has.
+    held_editions: list[dict[str, Any]] = field(default_factory=list)
+    other_files: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -123,6 +145,8 @@ class ItemReport:
     extract_sha256: str | None = None
     segment_count: int = 0
     manifest_references: list[str] = field(default_factory=list)
+    #: The edition and the claims this document normalized to (issue #20).
+    normalization: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -139,6 +163,7 @@ class ItemReport:
             "extract_sha256": self.extract_sha256,
             "segment_count": self.segment_count,
             "manifest_references": list(self.manifest_references),
+            "normalization": self.normalization,
         }
 
 
@@ -632,6 +657,83 @@ def _measure(path: Path) -> tuple[str, int]:
     return digest.hexdigest(), size
 
 
+async def _normalized(
+    *,
+    options: ImportOptions,
+    entry: ManifestEntry,
+    result: ExtractionResult,
+    source_id: str,
+    asset_key: str,
+    content_sha256: str,
+) -> NormalizedDocument:
+    """Normalize one document's extract into catalogue and claim records.
+
+    The editions the corpus already holds are read from what earlier items of
+    this import staged, so an undated document resolves to the family its
+    siblings defined, and a dated one is checked against every representation
+    the manifest lists. A normalization failure is a warning on the item, not
+    a failed import: the document's text and locators are already complete
+    without it.
+    """
+    metadata = dict(options.edition_metadata.get(entry.key) or {})
+    metadata.setdefault("file_sha256", content_sha256)
+    if entry.label and "title" not in metadata:
+        metadata["title"] = entry.label
+    try:
+        return normalize_document(
+            corpus=options.corpus,
+            file_name=entry.relative_path or entry.key,
+            segments=result.segments,
+            source_id=source_id,
+            asset_key=asset_key,
+            notebook_ids=list(options.notebook_ids),
+            metadata=metadata,
+            held=list(options.held_editions or ()),
+            other_files=list(options.other_files or ()),
+            terminology=options.terminology,
+            segment_keys=_segment_keys(
+                corpus=options.corpus,
+                source_id=source_id,
+                asset_key=asset_key,
+                result=result,
+            ),
+        )
+    except Exception as error:  # a document stays importable without its claims
+        logger.opt(exception=True).warning(
+            f"Claim normalization failed for {entry.key}: {error}"
+        )
+        return NormalizedDocument(
+            corpus=options.corpus,
+            edition=catalog.reconcile_edition(file_name=entry.key),
+            warnings=[
+                "claim normalization failed; the document's text and locators "
+                "were imported without its catalogue and claim records"
+            ],
+        )
+
+
+def _segment_keys(
+    *,
+    corpus: str,
+    source_id: str,
+    asset_key: str,
+    result: ExtractionResult,
+) -> dict[int, str]:
+    """The staged segment record each extracted segment becomes, by ordinal.
+
+    The evidence a claim stages cites the segment record of the passage the
+    value was read from, so opening a citation lands on that passage. The keys
+    are the ones :func:`extraction_items` staged for the same extract.
+    """
+    extraction = extraction_id_for(
+        corpus, source_id, asset_key, result.parser, result.parser_version
+    )
+    return {
+        segment.ordinal: segment_id_for(corpus, extraction, segment)
+        for segment in result.segments
+    }
+
+
 async def _verified_bytes(path: Path, expected: str | None) -> tuple[str, int]:
     """Re-read the file and require it to be the same bytes as before."""
     try:
@@ -863,7 +965,18 @@ async def _process_entry(
     )
     report.asset_key = items[0].resolved_key()
     report.extraction_key = items[2].resolved_key()
-    batches = _split_batches(items)
+    normalized: NormalizedDocument | None = None
+    if options.normalize_claims:
+        normalized = await _normalized(
+            options=options,
+            entry=entry,
+            result=result,
+            source_id=report.source_id,
+            asset_key=report.asset_key,
+            content_sha256=digest,
+        )
+        report.normalization = normalized.as_dict()
+    batches = _split_batches(items, normalized.items if normalized else ())
     try:
         for offset, batch in enumerate(batches):
             completed = offset == len(batches) - 1
@@ -918,14 +1031,17 @@ def _with_extraction_status(
     return result
 
 
-def _split_batches(items: Sequence[StagedItem]) -> list[list[StagedItem]]:
+def _split_batches(
+    items: Sequence[StagedItem], normalized: Sequence[StagedItem] = ()
+) -> list[list[StagedItem]]:
     """Split one document's records into transactions the repository accepts.
 
     The asset, binding and extraction records lead, so the first batch always
     creates them, and each batch may carry at most ``MAX_SEGMENTS_PER_BATCH``
-    segments. Every batch is applied in order under the snapshot's staged
-    guard, so a failure mid-way leaves the snapshot alone until the item is
-    retried and its records are replayed by key.
+    segments, counting the catalogue and claim records it also carries. Every
+    batch is applied in order under the snapshot's staged guard, so a failure
+    mid-way leaves the snapshot alone until the item is retried and its
+    records are replayed by key.
 
     A document whose extraction is marked complete leads with it in every
     batch. A staged write is ``MERGE`` keyed by content, so a different status
@@ -935,12 +1051,32 @@ def _split_batches(items: Sequence[StagedItem]) -> list[list[StagedItem]]:
     """
     head = list(items[:3])
     segments = list(items[3:])
-    if len(head) + len(segments) <= MAX_SEGMENTS_PER_BATCH:
-        return [head + segments]
+    # The catalogue and claim records follow the extraction they describe and
+    # travel with the head, in as many batches as the bound needs; a document
+    # whose claims are many is still written in transactions the repository
+    # accepts, and a replay writes each record once. Every record already
+    # names the final key of what it links to, so a batch boundary never
+    # leaves a link pointing at a record no batch wrote.
+    budget = MAX_RECORDS_PER_BATCH - len(head)
+    ledger: list[list[StagedItem]] = []
+    stacked: list[StagedItem] = []
+    for record in normalized:
+        if len(stacked) >= budget:
+            ledger.append(list(stacked))
+            stacked = []
+        stacked.append(record)
+    if stacked or not segments:
+        ledger.append(list(stacked))
     batches: list[list[StagedItem]] = []
+    total = len(head) + sum(len(chunk) for chunk in ledger) + len(segments)
+    if total <= MAX_SEGMENTS_PER_BATCH:
+        # Everything fits in the batch the repository accepts: one transaction.
+        return [head + [record for chunk in ledger for record in chunk] + segments]
+    for chunk in ledger:
+        batches.append(head + chunk)
     for offset in range(0, len(segments), MAX_SEGMENTS_PER_BATCH):
         chunk = segments[offset : offset + MAX_SEGMENTS_PER_BATCH]
-        batches.append(head + chunk)
+        batches.append(head + list(chunk))
     return batches
 
 

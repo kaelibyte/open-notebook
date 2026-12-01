@@ -108,12 +108,15 @@ By default, image descriptions come from Docling's small built-in model, which i
 
 ---
 
-## Optional engines (Docling & Crawl4AI)
+## Optional engines (marker, Docling & Crawl4AI)
 
-Docling and local Crawl4AI are heavy: Docling pulls a multi-hundred-MB to multi-GB machine-learning stack, and Crawl4AI bundles a Chromium browser. To keep the default image small, they are **not installed by default**. You opt in with an environment variable; the runtime is then installed automatically the **first time the container starts**, and the downloads are cached on your data volume so later restarts are fast.
+marker, Docling and local Crawl4AI are heavy: marker's package set is about 380 MB, Docling pulls a multi-hundred-MB to multi-GB machine-learning stack, and Crawl4AI bundles a Chromium browser. To keep the default image small, they are **not installed by default**. You opt in with an environment variable; the runtime is then installed automatically the **first time the container starts**, and the downloads are cached on your data volume so later restarts are fast.
+
+**marker can also be baked into the image.** Build it with `docker build --build-arg OPEN_NOTEBOOK_ENABLE_MARKER=true .` (or `make docker-build-local MARKER=baked`, or the `build.args` block commented in `docker-compose.yml`) and the package ships inside the image's own Python environment. Every container started from that image then has the marker PDF engine from its first boot, with nothing to install and nothing depending on network access at startup. Only the model weights are downloaded, on the first extraction, into the data volume like Docling's. An image built without the argument behaves as before: marker is installed on first start when `OPEN_NOTEBOOK_ENABLE_MARKER=true` is set.
 
 | Enable this | To unlock |
 |-------------|-----------|
+| `OPEN_NOTEBOOK_ENABLE_MARKER=true` | marker-pdf, installed on first start (or baked in with the build argument above). |
 | `OPEN_NOTEBOOK_ENABLE_DOCLING=true` | The Docling document engine, the OCR, formula and image-description toggles, and image sources (PNG/JPEG/TIFF). |
 | `OPEN_NOTEBOOK_ENABLE_CRAWL4AI=true` | The local `crawl4ai` URL engine (JavaScript rendering via Chromium). |
 | `CRAWL4AI_API_URL=…` | The `crawl4ai` engine against a **remote** Crawl4AI server — no local install needed. Add `CRAWL4AI_API_TOKEN=…` if the server requires a bearer token (Crawl4AI Docker ≥ 0.9.0 does by default). |
@@ -123,7 +126,7 @@ Notes:
 - **First start is slower.** Enabling Docling downloads a large ML stack (several minutes on the first boot). Progress is logged loudly. Subsequent boots reuse the cache on the `/app/data` volume.
 - **Degrade, don't die.** If the startup install fails (e.g. no network), the app still starts — the engine is simply reported unavailable and its option stays disabled in Settings.
 - **The UI reflects reality.** Settings shows Docling/Crawl4AI/OCR as disabled until the runtime is actually installed and importable, so while a first-boot install is still running they correctly read "unavailable".
-- **Offline / air-gapped deployments:** the startup install needs network access on first boot. If you can't reach PyPI, leave these disabled.
+- **Offline / air-gapped deployments:** the startup install needs network access on first boot. If you can't reach PyPI, leave these disabled, or build an image with marker baked in (`--build-arg OPEN_NOTEBOOK_ENABLE_MARKER=true`): the package is then already there, and only the model weights download later, from the volume cache you can prepare in advance.
 
 Set the variables the same way as any other Open Notebook environment variable (see the [Environment Reference](../5-CONFIGURATION/environment-reference.md) and your `docker-compose.yml`).
 

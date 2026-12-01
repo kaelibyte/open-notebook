@@ -25,6 +25,25 @@ Baking both into the default image would push it into the multi-GB range and con
 - **Persist caches, not the venv.** `UV_CACHE_DIR`, `PLAYWRIGHT_BROWSERS_PATH` and `HF_HOME` live under `/app/data` (the user's volume), so a second boot reinstalls from cache without re-downloading. The virtualenv stays in the image layer and is repopulated from the cache each boot — immune to Python-version bumps in the base image. Chromium's apt system libraries live in the container filesystem and are reinstalled once per container.
 - A backend **capability probe** (`GET /api/capabilities`) reports *actual* importability, and the Settings UI disables unavailable engines/OCR with an env-var hint — so the UI never advertises a runtime that isn't there (including mid-install).
 
+## Update: marker can be baked into the image
+
+marker-pdf (the local PDF engine added with `open_notebook/utils/pdf_engines.py`) followed the same
+startup-install pattern. Its package set is about 380 MB and pulls no GPU stack (marker 2.2 uses
+ONNX Runtime, not torch), so unlike Docling it is cheap enough to ship in an image — but the
+published default image should not grow by that much for everyone.
+
+The Dockerfile therefore takes a build argument, `OPEN_NOTEBOOK_ENABLE_MARKER` (default `false`).
+When it is `true`, the backend-builder stage installs the same pin the entrypoint uses
+(`marker-pdf>=2.2.1,<2.3`) into the venv that ships in the runtime stages and leaves a
+`/app/.marker-baked` stamp. The engine then belongs to the image: every container started from it has
+marker from its first boot, a rollout or a pulled image keeps it, and a compose file that still says
+`OPEN_NOTEBOOK_ENABLE_MARKER=false` cannot strip it. The entrypoint keeps its startup install for
+images built without the argument, and skips it when the venv already has marker.
+
+`make docker-build-local MARKER=baked` and the commented `build.args` block in `docker-compose.yml`
+expose the same switch. Model weights are still not baked in: they download on the first extraction
+into the data volume, as Docling's do.
+
 ## Alternatives considered
 
 - **Bundle both into the default image** — rejected: multi-GB image for a feature most users don't use; wrong for a self-hostable, privacy-first product.
@@ -36,6 +55,6 @@ Baking both into the default image would push it into the multi-GB range and con
 
 - The default image is small again; base extraction (text PDFs, Office, EPUB, URLs via bs4/Jina/Firecrawl, audio, YouTube) is unchanged.
 - **First boot with a flag set is slow** (minutes for Docling's ML stack); this is logged. Later boots are fast thanks to the volume cache.
-- **Offline / air-gapped:** first-boot install needs network. Air-gapped operators leave the flags off. A build-arg to pre-bake the extras is possible future work (#374).
+- **Offline / air-gapped:** first-boot install needs network. Air-gapped operators leave the flags off, or build an image with `OPEN_NOTEBOOK_ENABLE_MARKER=true`, which bakes marker in (see the update). Pre-baking Docling and Crawl4AI the same way is possible future work (#374).
 - Reproducibility depends on pinning the extra to the locked `content-core` version, done in the entrypoint.
 - This validates ADR-002 in practice: because all extraction sits behind Content Core's single `extract_content()` boundary, adding an opt-in install path touched infra + one probe endpoint, not the extraction code.

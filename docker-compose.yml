@@ -49,6 +49,7 @@ services:
       # OPTIONAL: heavy extraction runtimes, installed on first startup when
       # enabled (downloads are cached on the ./notebook_data volume, so only the
       # first boot is slow). See docs/5-CONFIGURATION/environment-reference.md.
+      # - OPEN_NOTEBOOK_ENABLE_MARKER=true     # marker-pdf, or bake it with the build arg below
       # - OPEN_NOTEBOOK_ENABLE_DOCLING=true    # Docling engine + OCR + image sources (large ML stack)
       # - OPEN_NOTEBOOK_ENABLE_CRAWL4AI=true   # local Crawl4AI (bundles a Chromium browser)
       # - CRAWL4AI_API_URL=http://crawl4ai:11235  # use a remote Crawl4AI server instead (no local install)
@@ -58,6 +59,14 @@ services:
       # (default 5). Set to 1 for sequential processing on single-GPU / local
       # LLM setups to avoid overloading the model with parallel requests.
       # - OPEN_NOTEBOOK_WORKER_MAX_TASKS=1
+    # Bake marker-pdf into the image you build from this file, so it does not
+    # have to be installed on the first boot of every container. It has no
+    # effect on the published image, which is built without the argument;
+    # set OPEN_NOTEBOOK_ENABLE_MARKER=true there instead.
+    # build:
+    #   context: .
+    #   args:
+    #     OPEN_NOTEBOOK_ENABLE_MARKER: "true"
     volumes:
       - ./notebook_data:/app/data
     depends_on:

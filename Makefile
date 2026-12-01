@@ -67,10 +67,15 @@ release-stack-down:
 
 # === Docker Build Targets ===
 
-# Build production image for local platform only (no push)
+# Build production image for local platform only (no push).
+# MARKER=baked builds the image with marker-pdf in its own venv, so the PDF
+# engine needs no first-boot install (see the Dockerfile).
+MARKER ?=
+MARKER_BUILD_ARGS = $(if $(filter baked,$(MARKER)),--build-arg OPEN_NOTEBOOK_ENABLE_MARKER=true,)
+
 docker-build-local:
-	@echo "🔨 Building production image locally ($(shell uname -m))..."
-	docker build \
+	@echo "🔨 Building production image locally ($(shell uname -m))$(if $(MARKER_BUILD_ARGS), with marker-pdf baked in)..."
+	$(if $(MARKER_BUILD_ARGS),docker build $(MARKER_BUILD_ARGS),docker build) \
 		-t $(DOCKERHUB_IMAGE):$(VERSION) \
 		-t $(DOCKERHUB_IMAGE):local \
 		.

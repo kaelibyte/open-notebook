@@ -247,6 +247,16 @@ class StagedItem:
 def _require(item: StagedItem) -> None:
     if "corpus" not in item.record:
         raise InvalidInputError(f"{item.table} requires corpus")
+    if item.table == "ontology_reference":
+        # A reference is not an assertion, so the one-field projection a
+        # scoped read uses on assertions does not address it; without a
+        # record key nothing identifies the reference and a batch of them
+        # would look like one record staged twice.
+        if not item.key and not item.record.get(item.key_field):
+            raise InvalidInputError(
+                "ontology_reference requires reference_key (from assertion, "
+                "target, relation and locator)"
+            )
 
 
 def _check_sha256_field(item: StagedItem, name: str) -> None:
@@ -286,20 +296,34 @@ def _check_record_ref(item: StagedItem, name: str, table: str | None = None) -> 
 def validate_staged_items(
     items: Iterable[StagedItem], notebook_ids: Iterable[str] | None
 ) -> list[StagedItem]:
-    """Validate a whole batch before anything is written."""
+    """Validate a whole batch before anything is written.
+
+    The notebook scope is checked only where the batch is written under one
+    (``stage_batch`` passes it). A caller validating records it has not yet
+    scoped passes ``None`` and gets every check but that one; its corpus id is
+    then checked for shape only, because whether the corpus exists is the
+    staging step's question.
+    """
     batch = list(items)
     if not batch:
         raise InvalidInputError("A batch must contain at least one item")
     from open_notebook.database.repository import ensure_record_id
-    from open_notebook.ontology.repository import parse_scope  # local: avoids cycles
+    from open_notebook.ontology.repository import (  # local: avoids cycles
+        _CORPUS_ID,
+        parse_scope,
+    )
 
-    scope = parse_scope(notebook_ids)
+    scoped = notebook_ids is not None
+    scope = parse_scope(notebook_ids) if scoped else []
     seen: set[str] = set()
     for item in batch:
         _require(item)
         record = item.record
-        _check_record_ref(item, "corpus", "ontology_corpus")
-        if not isinstance(record["corpus"], str):
+        if scoped:
+            _check_record_ref(item, "corpus", "ontology_corpus")
+        if not isinstance(record["corpus"], str) or not _CORPUS_ID.fullmatch(
+            record["corpus"]
+        ):
             raise InvalidInputError("corpus must be an ontology_corpus record")
         key = item.resolved_key()
         if key in seen:
