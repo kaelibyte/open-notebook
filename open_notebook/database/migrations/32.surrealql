@@ -1,0 +1,28 @@
+-- Migration 32: applicability matrices and test-protocol evidence (issue #22,
+-- step 6/9)
+--
+-- Additive only. An applicability matrix is stored in the append-only
+-- `ontology_gap_status` decision table, so no matrix table is added; these
+-- fields are what lets a matrix row live there beside a gap placement:
+--
+--   * `matrix_id` / `gap_ref` name what the row is about when the row is not a
+--     gap placement (a recorded matrix names itself).
+--   * `gap_kind` tells the two apart at read time. A gap placement leaves it
+--     empty and is about a gap; a matrix fills it with
+--     `applicability_matrix`.
+--
+-- `ontology_evidence` gains the fields a requirement's verification method
+-- needs before its test conditions can be compared with another requirement's:
+-- which method edition an evidence record cites, and the conditions the test
+-- was run at. A method that states an edition the corpus does not hold is
+-- reported as a missing edition rather than compared with a different one.
+
+DEFINE TABLE IF NOT EXISTS ontology_gap_status SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS matrix_id ON TABLE ontology_gap_status TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS gap_ref ON TABLE ontology_gap_status TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS gap_kind ON TABLE ontology_gap_status TYPE option<string>;
+DEFINE INDEX IF NOT EXISTS ontology_gap_status_matrix ON TABLE ontology_gap_status FIELDS corpus, matrix_id;
+
+DEFINE TABLE IF NOT EXISTS ontology_evidence SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS method_edition ON TABLE ontology_evidence TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS method_conditions ON TABLE ontology_evidence TYPE option<object> FLEXIBLE;

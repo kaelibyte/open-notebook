@@ -12,8 +12,10 @@ from open_notebook.exceptions import (
     InvalidInputError,
     OpenNotebookError,
 )
+from open_notebook.ontology import applicability as applicability_module
 from open_notebook.ontology import importer
 from open_notebook.ontology import manifest as manifest_module
+from open_notebook.ontology import matrix as matrix_module
 from open_notebook.ontology import repository as repository_module
 from open_notebook.ontology import review as review_module
 from open_notebook.ontology.auth import OperatorIdentity, require_operator
@@ -290,6 +292,79 @@ async def publish_ontology_snapshot(
     return JSONResponse(status_code=201, content=result)
 
 
+@router.post("/ontology/applicability")
+async def evaluate_ontology_applicability(body: dict[str, Any]) -> dict:
+    """Evaluate which reviewed requirements govern a part, and record the matrix.
+
+    The request names the corpus, the notebooks that scope the evidence, the
+    application profile and optionally the snapshot to pin. Every read goes
+    through the notebook scope, so the matrix sees only the records the caller's
+    notebooks reach. The matrix is recorded as an append-only row and returned
+    with its outcomes, reasons, acceptance criteria, evidence and exact
+    locators: a candidate assertion never produces a governing row, a verified
+    false condition excludes, and a requirement whose outcome waits for a
+    known contingency is conditional on that trigger.
+    """
+    corpus = _require_text(body, "corpus")
+    notebook_ids = _require_notebooks(body)
+    profile_body = body.get("profile")
+    if not isinstance(profile_body, dict):
+        raise HTTPException(status_code=400, detail="'profile' must be an object")
+    if "operator_id" in profile_body or "operator" in profile_body:
+        raise HTTPException(
+            status_code=400,
+            detail="'operator_id' is server-configured and may not be set by a request",
+        )
+    try:
+        profile = applicability_module.parse_profile(profile_body)
+    except InvalidInputError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    compare = _compare_pairs(body)
+    snapshot_id = _optional_text(body, "snapshot_id")
+    vocabulary = _vocabulary(body)
+    equivalents = _equivalents(body)
+    resolution = body.get("resolution")
+    if resolution is not None and not isinstance(resolution, dict):
+        raise HTTPException(status_code=400, detail="'resolution' must be an object")
+    session = body.get("session")
+    if session is not None and not isinstance(session, dict):
+        raise HTTPException(status_code=400, detail="'session' must be an object")
+    return await matrix_module.evaluate_and_record(
+        corpus_id=corpus,
+        notebook_ids=notebook_ids,
+        profile=profile,
+        snapshot_id=snapshot_id,
+        session=session,
+        compare=compare,
+        vocabulary=vocabulary,
+        subject_equivalents=equivalents,
+        resolution=resolution,
+    )
+
+
+@router.get("/ontology/applicability/{matrix_id}")
+async def get_ontology_applicability(
+    matrix_id: str, corpus: str, notebook_ids: str
+) -> dict:
+    """One recorded applicability matrix, under a live notebook scope."""
+    return await matrix_module.get_matrix(
+        corpus, _scope_list(notebook_ids, required=True), matrix_id
+    )
+
+
+@router.get("/ontology/applicability")
+async def list_ontology_applicability(
+    corpus: str, notebook_ids: str, snapshot_id: str | None = None, limit: int = 20
+) -> dict:
+    """The recorded applicability matrices of a corpus, newest first."""
+    return await matrix_module.list_matrices(
+        corpus,
+        _scope_list(notebook_ids, required=True),
+        snapshot_id=snapshot_id,
+        limit=limit,
+    )
+
+
 @router.get("/ontology/snapshots/{snapshot_id}")
 async def get_ontology_snapshot(
     snapshot_id: str, notebook_ids: str | None = None
@@ -392,6 +467,67 @@ async def get_ontology_evidence_access(
     return await review_module.published_evidence_access(
         corpus, snapshot, revision_id, _scope_list(notebook_ids, required=True)
     )
+
+
+def _compare_pairs(body: dict[str, Any]) -> list[list[str]]:
+    value = body.get("compare")
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise HTTPException(status_code=400, detail="'compare' must be a list")
+    pairs: list[list[str]] = []
+    for entry in value:
+        if (
+            not isinstance(entry, list)
+            or len(entry) != 2
+            or not all(isinstance(item, str) and item.strip() for item in entry)
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="every 'compare' entry must name exactly two records",
+            )
+        pairs.append([entry[0].strip(), entry[1].strip()])
+    return pairs
+
+
+def _vocabulary(body: dict[str, Any]) -> dict[str, dict[str, str]] | None:
+    value = body.get("vocabulary")
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise HTTPException(status_code=400, detail="'vocabulary' must be an object")
+    vocabulary: dict[str, dict[str, str]] = {}
+    for name, entry in value.items():
+        if not isinstance(name, str) or not isinstance(entry, dict):
+            raise HTTPException(
+                status_code=400,
+                detail="every 'vocabulary' entry must be an object of reviewed terms",
+            )
+        vocabulary[name] = {
+            str(key): str(item) for key, item in entry.items() if item is not None
+        }
+    return vocabulary
+
+
+def _equivalents(body: dict[str, Any]) -> list[list[str]] | None:
+    value = body.get("subject_equivalents")
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise HTTPException(
+            status_code=400, detail="'subject_equivalents' must be a list"
+        )
+    groups: list[list[str]] = []
+    for entry in value:
+        if not isinstance(entry, list) or not all(
+            isinstance(item, str) for item in entry
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="every 'subject_equivalents' entry must list subject ids",
+            )
+        groups.append(list(entry))
+    return groups
 
 
 def _scope_list(raw: str | None, *, required: bool = False) -> list[str]:

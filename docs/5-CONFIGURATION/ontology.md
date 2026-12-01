@@ -500,6 +500,77 @@ corpus become `superseded` and must be reviewed again.
   the snapshot is no longer active, the revision is superseded, the binding
   generation changed, or the cited source left the caller's notebooks.
 
+## Applicability and conflicts
+
+A published snapshot can be read as an applicability matrix: which reviewed
+requirements govern one part, what verifies each one, and which questions are
+still open.
+
+- `POST /api/ontology/applicability` evaluates one application profile against
+  the corpus' active snapshot and records the matrix. The body names `corpus`,
+  `notebook_ids`, `profile` and optionally `snapshot_id` (the active snapshot
+  is pinned otherwise), `session` (`reviewed_by`, `requested_at`, `note`) and
+  `compare` (pairs of assertions or revisions to compare for conflicts). Every
+  read goes through the notebook scope, so the matrix sees only what the
+  caller's notebooks reach.
+- `GET /api/ontology/applicability/{matrix_id}?corpus=…&notebook_ids=…` returns
+  a recorded matrix while its snapshot is still active and its scope resolves.
+- `GET /api/ontology/applicability?corpus=…&notebook_ids=…` lists them.
+
+### The profile
+
+`drawing` and `revision` identify the part. `application` states its
+parameters: `application` (or `platform`), `customer`, `part` (or `model`),
+`component`, `construction`, `material`, `service_fluid`, `pressure`,
+`temperature`, and dimensions as `nominal_size` or as
+`"dimension": {"field": "outer_diameter", "value": "20 mm"}`. A field whose
+name is a dimension (`outer_diameter: "20 mm"`) is that dimension. `range`
+states the part's operating envelope: a known extent (`{"temperature":
+{"limit": "130 °C"}}`) or that it is not settled (`{"pressure":
+"undetermined"}`). `editions` lists the document editions you invoked and
+`uninvoked_editions` the ones held but deliberately not invoked. `unknown`
+means nobody recorded a value; an omitted parameter means the same, and both
+stay undetermined rather than satisfied.
+
+A requirement's scope conditions are the ones a reviewer stated in its
+revision's `applies_to` metadata. The claim parser's own `conditions` are the
+test conditions its value holds under ("rated 150 °C, tested at 120 °C"), so
+they qualify the value and never become the requirement's scope.
+
+### The four outcomes
+
+| Outcome | Means |
+|---|---|
+| **Applies** | Every condition the requirement states holds for the part, the profile records what it is read against, and every edition it depends on governs. |
+| **Excluded** | A checked condition is false: a footnote limits the value to DN8 and the part is DN16, or the part's material is not the one the requirement names. A false condition excludes even while the part's range is unsettled, because nothing found later makes it true. |
+| **Conditional** | The part's pressure or temperature range is the only thing open, and the requirement's own condition holds only for the known extent. The row names the trigger and what each resolution would make of it. |
+| **Undetermined** | Nothing can be decided yet: a candidate assertion or revision, a condition that could not be read, a missing or uninvoked edition, a precedence nobody recorded, units or terms that cannot be compared, or evidence that does not resolve. |
+
+Every row carries its reasons, the conditions it checked with each side of the
+comparison, its test method and conditions, the acceptance criteria, the
+editions it depends on, the evidence records it read and their exact locators,
+plus the profile and its digest so the evaluation reproduces. A candidate
+assertion never produces a governing row.
+
+### Conflicts
+
+Two requirements are compared only when their property, their scope (subject
+and applicability conditions) and their test conditions are the same. A maximum
+and a minimum that share a value are one range, not a conflict; two fixed
+values, two disjoint ranges or two different materials are. Conflicts are open
+unless the request passes a reviewed `resolution` naming a revision, so a
+reviewer's decision is recorded rather than inferred. Verification methods and
+their editions are compared with the test conditions: a method that states an
+edition the corpus does not hold is reported, never compared with another
+edition's conditions.
+
+### What the matrix does not decide
+
+**Undetermined** and **Conditional** rows are questions for a reviewer, not
+answers: they say which value, edition or clause to collect next. The matrix
+never resolves an applicability question by preference, and it is not a
+compliance opinion.
+
 ### What is not covered yet
 
 The certificate is produced and retained, but this step does not run the Lean

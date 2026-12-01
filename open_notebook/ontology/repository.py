@@ -2019,6 +2019,7 @@ __all__ = [
     "list_review_events",
     "list_segments",
     "list_spec_parts",
+    "matrix_rows",
     "parse_corpus_id",
     "parse_scope",
     "parse_snapshot_id",
@@ -2142,6 +2143,40 @@ async def decision_rows(table: str, record_ids: Iterable[str]) -> list[dict[str,
         if row is not None:
             row.setdefault("id", record_id)
             rows.append(decode_decision(row))
+    return rows
+
+
+async def matrix_rows(corpus_id: str) -> list[dict[str, Any]]:
+    """The applicability matrices recorded for one corpus, newest first.
+
+    A matrix lives in the append-only decision table beside the gap
+    placements; ``gap_kind`` tells the two apart and the corpus filter keeps
+    one corpus' matrices out of another's listing. Rows are read one at a time
+    and filtered here for the same reason the decision history is: a
+    multi-row projection collapses on this build.
+    """
+    parsed = parse_corpus_id(corpus_id)
+    field = (
+        "corpus, matrix_id, gap_ref, gap_kind, snapshot_key, actor, details, created"
+    )
+    rows: list[dict[str, Any]] = []
+    for record_id in await _read_ids("ontology_gap_status"):
+        row = await _first(
+            f"SELECT {field} FROM ONLY type::thing($table, $ident);",
+            {"table": "ontology_gap_status", "ident": _ident(record_id)},
+        )
+        if row is None:
+            continue
+        if row.get("corpus") is not None and _as_id(row["corpus"]) != parsed:
+            continue
+        if str(row.get("gap_kind") or "") != "applicability_matrix":
+            continue
+        row.setdefault("id", record_id)
+        rows.append(decode_decision(row))
+    rows.sort(
+        key=lambda row: (str(row.get("created") or ""), str(row.get("id") or "")),
+        reverse=True,
+    )
     return rows
 
 

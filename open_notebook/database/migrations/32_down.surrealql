@@ -1,0 +1,13 @@
+-- Migration 32 rollback: remove the applicability-matrix fields and the
+-- verification-method fields this step added.
+--
+-- A recorded matrix row lives in `ontology_gap_status` and is removed with the
+-- fields that identify it; nothing else in the decision history changes. The
+-- evidence fields are left in place: removing them would strip values other
+-- steps' rows may carry, and a table rejects unknown fields, not missing ones,
+-- so an older build keeps working with them present.
+
+DELETE ontology_gap_status WHERE gap_kind = 'applicability_matrix';
+REMOVE FIELD IF EXISTS matrix_id ON TABLE ontology_gap_status;
+REMOVE FIELD IF EXISTS gap_ref ON TABLE ontology_gap_status;
+REMOVE FIELD IF EXISTS gap_kind ON TABLE ontology_gap_status;

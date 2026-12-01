@@ -29,3 +29,17 @@ else:
 # Add the project root to the Python path
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
+
+# `tests` is a namespace package here: an installed distribution also ships a
+# top-level `tests` package, and it sits on `sys.path` with a higher priority
+# than the project root inside some environments. Whichever portion of the
+# namespace is first wins that package's `__path__`, so this one is extended
+# with the project's directory explicitly and comes first. Without this, a
+# module in this directory could be imported from the installed distribution.
+_tests_dir = str(Path(__file__).parent)
+import tests as _tests_package  # noqa: E402
+
+_tests_package.__path__ = [
+    _tests_dir,
+    *[entry for entry in list(_tests_package.__path__) if entry != _tests_dir],
+]

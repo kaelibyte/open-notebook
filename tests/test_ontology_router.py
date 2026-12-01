@@ -575,3 +575,145 @@ def test_gap_and_review_queues_page_under_an_explicit_scope(monkeypatch):
         "/api/ontology/gaps", headers=headers, params={"corpus": "ontology_corpus:c"}
     )
     assert missing_scope.status_code == 422
+
+
+APPLICABILITY_BODY = {
+    "corpus": "ontology_corpus:1",
+    "notebook_ids": ["notebook:1"],
+    "snapshot_id": "ontology_snapshot:7",
+    "profile": {
+        "drawing": "D-4711",
+        "revision": "C",
+        "application": {
+            "material": "EPDM",
+            "pressure": "2 bar",
+            "temperature": "120 °C",
+            "nominal_size": "16 mm",
+        },
+        "editions": ["ISO 1402:2019"],
+    },
+    "session": {"reviewed_by": "engineer-7", "note": "coolant hose"},
+    "compare": [["ontology_assertion:1", "ontology_assertion:2"]],
+}
+
+
+def test_applicability_evaluates_the_stated_profile_and_records_it(monkeypatch):
+    client, _ = _build_app(monkeypatch)
+    recorded: dict = {}
+
+    async def fake_evaluate(**kwargs):
+        recorded.update(kwargs)
+        return {"matrix_id": "ontology_matrix:1", "matrix": {}}
+
+    with patch(
+        "api.routers.ontology.matrix_module.evaluate_and_record",
+        new=fake_evaluate,
+    ):
+        response = client.post(
+            "/api/ontology/applicability",
+            headers={"Authorization": f"Bearer {APP_PASSWORD}"},
+            json=APPLICABILITY_BODY,
+        )
+
+    assert response.status_code == 200, response.text
+    assert recorded["corpus_id"] == "ontology_corpus:1"
+    assert recorded["notebook_ids"] == ["notebook:1"]
+    assert recorded["snapshot_id"] == "ontology_snapshot:7"
+    assert recorded["profile"].drawing == "D-4711"
+    assert recorded["profile"].requested_editions == ("ISO 1402:2019",)
+    assert recorded["session"] == {"reviewed_by": "engineer-7", "note": "coolant hose"}
+    assert recorded["compare"] == [["ontology_assertion:1", "ontology_assertion:2"]]
+    assert recorded["vocabulary"] is None
+
+
+def test_applicability_rejects_a_scope_that_names_no_notebook(monkeypatch):
+    client, _ = _build_app(monkeypatch)
+
+    with patch(
+        "api.routers.ontology.matrix_module.evaluate_and_record",
+        new=AsyncMock(),
+    ) as evaluate:
+        response = client.post(
+            "/api/ontology/applicability",
+            headers={"Authorization": f"Bearer {APP_PASSWORD}"},
+            json={**APPLICABILITY_BODY, "notebook_ids": []},
+        )
+
+    assert response.status_code == 400
+    evaluate.assert_not_awaited()
+
+
+def test_applicability_rejects_a_malformed_profile(monkeypatch):
+    client, _ = _build_app(monkeypatch)
+
+    response = client.post(
+        "/api/ontology/applicability",
+        headers={"Authorization": f"Bearer {APP_PASSWORD}"},
+        json={**APPLICABILITY_BODY, "profile": {"application": {"material": "EPDM"}}},
+    )
+
+    assert response.status_code == 400
+
+
+def test_applicability_rejects_a_comparison_that_names_one_record(monkeypatch):
+    client, _ = _build_app(monkeypatch)
+
+    response = client.post(
+        "/api/ontology/applicability",
+        headers={"Authorization": f"Bearer {APP_PASSWORD}"},
+        json={**APPLICABILITY_BODY, "compare": [["ontology_assertion:1"]]},
+    )
+
+    assert response.status_code == 400
+
+
+def test_a_recorded_matrix_is_served_under_its_scope(monkeypatch):
+    client, _ = _build_app(monkeypatch)
+    recorded: dict = {}
+
+    async def fake_get(corpus, notebooks, matrix_id):
+        recorded.update(corpus=corpus, notebooks=notebooks, matrix_id=matrix_id)
+        return {"matrix_id": matrix_id, "rows": []}
+
+    with patch(
+        "api.routers.ontology.matrix_module.get_matrix",
+        new=fake_get,
+    ):
+        response = client.get(
+            "/api/ontology/applicability/ontology_matrix%3A1"
+            "?corpus=ontology_corpus:1&notebook_ids=notebook:1",
+            headers={"Authorization": f"Bearer {APP_PASSWORD}"},
+        )
+
+    assert response.status_code == 200
+    assert recorded == {
+        "corpus": "ontology_corpus:1",
+        "notebooks": ["notebook:1"],
+        "matrix_id": "ontology_matrix:1",
+    }
+
+
+def test_the_matrix_listing_names_its_corpus_and_scope(monkeypatch):
+    client, _ = _build_app(monkeypatch)
+    recorded: dict = {}
+
+    async def fake_list(corpus, notebooks, **kwargs):
+        recorded.update(corpus=corpus, notebooks=notebooks, **kwargs)
+        return {"matrices": []}
+
+    with patch(
+        "api.routers.ontology.matrix_module.list_matrices",
+        new=fake_list,
+    ):
+        response = client.get(
+            "/api/ontology/applicability?corpus=ontology_corpus:1&notebook_ids=notebook:1&limit=5",
+            headers={"Authorization": f"Bearer {APP_PASSWORD}"},
+        )
+
+    assert response.status_code == 200
+    assert recorded == {
+        "corpus": "ontology_corpus:1",
+        "notebooks": ["notebook:1"],
+        "snapshot_id": None,
+        "limit": 5,
+    }
