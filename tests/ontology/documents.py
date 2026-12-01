@@ -241,7 +241,14 @@ def docx_bytes(
                 properties = ""
                 if merged_header and row_index == 0 and cell_index == len(row) - 2:
                     properties = '<w:gridSpan w:val="2"/>'
-                if merged_header and row_index == 0 and cell_index == len(row) - 1:
+                if (
+                    merged_header
+                    and row_index == 0
+                    and cell_index == len(row) - 1
+                    and cell_index != 1
+                ):
+                    # The last cell is absorbed by the span before it, unless
+                    # it is also the second cell (a two-column table).
                     continue
                 if row_span and row_index == 1 and cell_index == 0:
                     properties = f'<w:gridSpan w:val="{row_span}"/>'

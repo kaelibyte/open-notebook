@@ -213,8 +213,11 @@ citation opens the right place:
   clause; a number is a clause when it continues the document's numbering.
 - A merged table cell is recorded once and marked, never repeated as a value.
 - A page with no text layer is OCR'd when an engine is configured; OCR reads
-  only that page. A page that can be neither read nor OCR'd is reported, never
-  written as empty text.
+  only that page. A page that can be neither read nor OCR'd (or a mixed
+  document whose scanned page OCR cannot read) fails the item with the page
+  numbers and the reason: `ocr_unsupported` when no engine is configured,
+  `page_unreadable` when an engine returned nothing. A scan is never skipped
+  while the import reports success.
 - Glyphs the PDF gives no Unicode mapping for are dropped rather than stored
   as `(cid:N)` placeholders.
 
@@ -229,7 +232,17 @@ earlier version and its Source are left as they were.
 Nothing reaches a snapshot on bad input. A truncated or empty extract fails
 its item before any record is staged. The file is hashed again after it is
 read; if it changed or disappeared in between, the item fails as `integrity`
-and no binding points at bytes that no longer exist.
+and no binding points at bytes that no longer exist. A document too large for
+one transaction is staged as several batches under one extraction, so size is
+never a reason to refuse a file. When an item does fail, the Source it had
+written is removed again, so a failed import never leaves a Source linked to a
+notebook with nothing behind it; a retry reuses a Source an interrupted
+attempt left and stages the missing records.
+
+A dry run is not just an inventory pass: it parses every matched file with the
+configured extractor, so a scanned page nobody can read or a document without
+a text layer is reported as a failed item with its reason instead of as
+`matched`. It still stages no ontology record and publishes nothing.
 
 The Source holds the page-aware text and its provenance (`processing_info`).
 The generic source-parsing path is not run again for a file the importer

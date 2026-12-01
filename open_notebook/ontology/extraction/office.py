@@ -196,14 +196,10 @@ def _merge_span(cell: Any) -> dict[str, int] | None:
     properties = getattr(element, "tcPr", None)
     if properties is None:
         return None
-    span = properties.find(f"{_W}gridSpan")
     merge = properties.find(f"{_W}vMerge")
-    if span is None and merge is None:
+    columns = _span_columns(cell)
+    if columns == 1 and merge is None:
         return None
-    columns = 1
-    if span is not None:
-        value = span.get(f"{_W}val")
-        columns = int(value) if value else 1
     return {"columns": columns, "vertical": 1 if merge is not None else 0}
 
 
@@ -218,36 +214,64 @@ def _is_merge_continuation(cell: Any) -> bool:
     return merge.get(f"{_W}val") not in (None, "restart")
 
 
-def _grid_cells(row: Any) -> list[tuple[int, Any]]:
-    """A row's cells with their grid column, each horizontal span once.
+def _declared_cells(row: Any) -> list[tuple[int, int, Any]]:
+    """A row's cells as the document declares them: start column, span, cell.
 
-    ``row.cells`` repeats the origin cell for every grid slot a span covers,
-    and the grid is only as wide as the widest row: a column narrower rows
-    never fill simply does not exist there. The kept cell keeps the position
-    that expansion gives it, which is what a header in the same grid has.
+    ``row.cells`` expands a horizontal span over every grid slot it covers and
+    does not say where a cell starts, so a two-slot cell followed by a value
+    reads as one slot too far to the right. The ``w:tc`` elements carry the
+    truth: each cell starts where the previous one ended plus its own span.
     """
-    cells: list[tuple[int, Any]] = []
+    result: list[tuple[int, int, Any]] = []
     column = 0
+    for element in row._tr.tc_lst:
+        span = _element_span(element)
+        cell = _cell_for_element(row, element)
+        if cell is not None:
+            result.append((column, span, cell))
+        column += span
+    return result
+
+
+def _cell_for_element(row: Any, element: Any) -> Any:
+    """The library's cell object for a ``w:tc`` element."""
+    from docx.table import _Cell
+
     for cell in row.cells:
-        span = _merge_span(cell)
-        span_columns = span["columns"] if span is not None else 1
-        if not cells or cells[-1][1] is not cell:
-            cells.append((column, cell))
-        column += span_columns
-    return cells
+        if cell._tc is element:
+            cell._grid_span = _element_span(element)  # type: ignore[attr-defined]
+            return cell
+    try:
+        cell = _Cell(element, row._parent)
+    except Exception:
+        return None
+    cell._grid_span = _element_span(element)  # type: ignore[attr-defined]
+    return cell
+
+
+def _element_span(element: Any) -> int:
+    properties = getattr(element, "tcPr", None)
+    if properties is None:
+        return 1
+    span = properties.find(f"{_W}gridSpan")
+    if span is None:
+        return 1
+    value = span.get(f"{_W}val")
+    return int(value) if value else 1
+
+
+def _span_columns(cell: Any) -> int:
+    declared = getattr(cell, "_grid_span", None)
+    if declared is not None:
+        return int(declared)
+    return _element_span(getattr(cell, "_tc", None))
 
 
 def _header_columns(row: Any) -> list[str]:
     """The header label of every grid column, repeating a spanning label."""
     labels: list[str] = []
-    for cell in row.cells:
-        text = _cell_text(cell)
-        span = _merge_span(cell)
-        covered = span["columns"] if span is not None else 1
-        if labels and labels[-1] == text:
-            # py-docx repeated the same merged cell for the next slot.
-            covered -= 1
-        labels.extend([text] * max(covered, 1))
+    for _column, span, cell in _declared_cells(row):
+        labels.extend([_cell_text(cell)] * max(span, 1))
     return labels
 
 
@@ -261,31 +285,33 @@ def _table_segments(document: Any) -> list[Segment]:
         caption = _nearest_caption(document, table)
         table_label = caption or f"table {table_index}"
         header = _header_columns(rows[0])
+        # Rows in the document may declare fewer cells than the grid holds;
+        # the header row is the widest and sets the column labels.
         for row_number, row in enumerate(rows[1:], start=1):
-            cells = _grid_cells(row)
+            cells = [(column, cell) for column, _span, cell in _declared_cells(row)]
             row_label = _cell_text(cells[0][1]) if cells else ""
-            for column_index, cell in cells:
+            for row_column, cell in cells:
                 if _is_merge_continuation(cell):
                     continue
                 text = clean_text(_cell_text(cell))
                 if not text:
                     continue
                 column_label = (
-                    header[column_index]
-                    if column_index < len(header) and header[column_index]
-                    else f"column {column_index + 1}"
+                    header[row_column]
+                    if row_column < len(header) and header[row_column]
+                    else f"column {row_column + 1}"
                 )
                 locator: dict[str, Any] = {
                     "table": table_label,
                     "row": row_number,
                     "row_label": clean_text(row_label),
                     "column": column_label,
-                    "column_index": column_index + 1,
+                    "column_span": _span_columns(cell),
+                    "column_index": row_column + 1,
                 }
-                span = _merge_span(cell)
                 notes: tuple[str, ...] = ()
-                if span is not None:
-                    locator["merged"] = span
+                if _merge_span(cell) is not None:
+                    locator["merged"] = _merge_span(cell)
                     notes = ("merged_cell",)
                 segments.append(
                     Segment(

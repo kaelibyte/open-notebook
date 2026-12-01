@@ -193,6 +193,124 @@ def test_changed_bytes_become_a_new_asset_version(surreal, tmp_path):
     )
 
 
+def _many_segment_extract(segments: int):
+    """An extractor that returns ``segments`` paragraphs, for the batch cap."""
+    from open_notebook.ontology.extraction import ExtractionResult, Segment
+
+    async def extract(path, *, options):
+        del path, options
+        return ExtractionResult(
+            parser="synthetic",
+            parser_version="1",
+            media_type="text/plain",
+            segments=[
+                Segment(
+                    ordinal=index,
+                    kind="paragraph",
+                    text=f"Line {index} of a large file.",
+                )
+                for index in range(1, segments + 1)
+            ],
+        )
+
+    return extract
+
+
+def test_a_document_larger_than_one_transaction_imports_whole(surreal, tmp_path):
+    """A 401-segment document is staged in several batches, not refused.
+
+    The repository stages at most 500 records per transaction, so a document
+    that produces more than that is written as several guarded batches under
+    one extraction. The item must be ``created``, every segment must land, and
+    the Source must have a binding, which is what an earlier attempt left out.
+    """
+    seed = _seed()
+    (tmp_path / "large.txt").write_text("42 large file\n", encoding="utf-8")
+    job = _run(
+        tmp_path,
+        _manifest([{"key": "large.txt"}]),
+        _options(seed),
+        extract=_many_segment_extract(401),
+    )
+    item = _items_by_key(job)["large.txt"]
+    assert item["outcome"] == "created", item
+    assert item["segment_count"] == 401
+    assert job["status"] == "succeeded"
+    assert _count("ontology_segment") == 401
+    assert _count("ontology_extraction", "status = 'complete'") == 1
+    assert _count("ontology_source_binding") == 1
+    assert job["report"]["batches"][0]["transactions"] == 2
+
+    # A replay of the same bytes reuses the extraction and stages nothing new.
+    again = _run(
+        tmp_path,
+        _manifest([{"key": "large.txt"}]),
+        _options(seed),
+        extract=_many_segment_extract(401),
+    )
+    assert _counts(again)["reused"] == 1
+    assert _count("ontology_segment") == 401
+
+
+def test_a_failed_document_leaves_no_source_behind(surreal, tmp_path):
+    """An item that cannot be staged must not stay linked to its notebook."""
+    from open_notebook.ontology.extraction import ExtractionFailed
+    from open_notebook.ontology.models import StagedItem
+
+    seed = _seed()
+    (tmp_path / "doomed.txt").write_text("Doomed document\n", encoding="utf-8")
+    manifest = _manifest([{"key": "doomed.txt"}])
+    original = importer._split_batches
+
+    def reject(items):
+        batches = original(items)
+        # A record the schema refuses, as a malformed extraction would be.
+        batches[0].append(StagedItem("ontology_gap", {"corpus": CORPUS}))
+        return batches
+
+    importer._split_batches = reject  # type: ignore[assignment]
+    try:
+        job = _run(tmp_path, manifest, _options(seed))
+    finally:
+        importer._split_batches = original  # type: ignore[assignment]
+    item = _items_by_key(job)["doomed.txt"]
+    assert item["outcome"] == "failed"
+    assert item["reason"] == "staging_rejected"
+    # No Source is left linked to the notebook, and the notebook is unchanged.
+    assert _count("source") == 2
+    linked = dbsupport.query(
+        "SELECT count() AS count FROM reference WHERE out = type::thing('notebook', $id) "
+        "GROUP ALL;",
+        {"id": seed["notebook_a"].split(":")[1]},
+    )
+    assert int((linked or [{"count": 0}])[0]["count"]) == 1
+    del ExtractionFailed
+
+
+def test_a_retry_reuses_a_source_left_by_an_interrupted_attempt(surreal, tmp_path):
+    """A Source written before a crash is reused, not duplicated, on retry."""
+    seed = _seed()
+    (tmp_path / "resume.txt").write_text("Resumed document\n", encoding="utf-8")
+    manifest = _manifest([{"key": "resume.txt"}])
+
+    # Simulate the committed-but-unbound Source an interrupted attempt leaves:
+    # a first import whose Source survives while its records do not.
+    first = _run(tmp_path, manifest, _options(seed), extract=_many_segment_extract(3))
+    item = _items_by_key(first)["resume.txt"]
+    dbsupport.query(
+        "DELETE ontology_source_binding; DELETE ontology_extraction; "
+        "DELETE ontology_segment; DELETE ontology_source_asset;"
+    )
+    assert _count("source") == 3
+    again = _run(tmp_path, manifest, _options(seed), extract=_many_segment_extract(3))
+    recovered = _items_by_key(again)["resume.txt"]
+    assert recovered["outcome"] == "reextracted"
+    assert recovered["source_id"] == item["source_id"]
+    assert _count("source") == 3
+    assert _count("ontology_source_binding") == 1
+    assert _count("ontology_extraction", "status = 'complete'") == 1
+
+
 def test_a_repeated_line_stays_two_distinct_segments(surreal, tmp_path):
     seed = _seed()
     # A plain-text file may legitimately repeat a line; both occurrences must
@@ -248,9 +366,13 @@ def test_dry_run_reports_every_inventory_outcome_and_writes_nothing(surreal, tmp
     assert job["document_count"] == 1
     assert job["reference_count"] == 3
     assert job["report"]["references"] == {"customer": 2, "supplier": 1}
-    assert _count("source") == 2  # only the ones the seed created
+    # The readable file is parsed, so the Source a later import would reuse
+    # exists; nothing is staged or published for it.
+    assert job["report"]["counts"]["created"] == 1
+    assert _count("source") == 3  # the seed's two and the parsed document
     assert _count("ontology_extraction") == 0
     assert _count("ontology_source_binding") == 0
+    assert _count("ontology_snapshot") == 0
 
 
 def test_manifest_keys_cannot_leave_the_import_root(surreal, tmp_path):

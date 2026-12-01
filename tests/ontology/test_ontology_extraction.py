@@ -120,7 +120,9 @@ def test_decimal_measurements_are_not_clause_numbers(tmp_path):
 
 
 def test_ocr_is_used_only_for_pages_without_a_text_layer(tmp_path, monkeypatch):
-    page_text = _text_ops([(72, 80, "1  Scope", 14), (72, 110, "Text layer here.")])
+    page_text = _text_ops(
+        [(72, 80, "1  Scope", 14), (72, 110, "A text layer the reader can use here.")]
+    )
     scanned_page = ["0 0 0 rg 40 100 532 400 re f"]
     path = build_pdf([page_text, scanned_page], tmp_path / "mixed.pdf")
 
@@ -165,16 +167,42 @@ def test_ocr_is_used_only_for_pages_without_a_text_layer(tmp_path, monkeypatch):
     assert result.metadata["ocr_pages"] == 1
 
 
-def test_no_ocr_engine_reports_an_actionable_failure(tmp_path, monkeypatch):
-    scanned = build_pdf([["0 0 0 rg 40 100 532 400 re f"]], tmp_path / "scan.pdf")
-    monkeypatch.setattr(
-        "open_notebook.ontology.extraction.ocr.select_engine",
-        lambda configured, scratch: None,
+def test_a_scanned_page_is_never_dropped_silently(tmp_path):
+    """A mixed document with an unreadable page is a failure, not a success.
+
+    The page is named and the reason says what is missing, because an import
+    that reports success while skipping a page publishes evidence it never
+    read.
+    """
+    text_page = _text_ops(
+        [(72, 80, "1  Scope", 14), (72, 110, "A text layer the reader can use here.")]
     )
+    scanned = ["0 0 0 rg 40 100 532 400 re f"]
+    path = build_pdf([text_page, scanned], tmp_path / "mixed.pdf")
+
     with pytest.raises(ExtractionFailed) as failure:
-        _extract(scanned)
-    assert failure.value.reason == "empty_document"
-    assert "scanned" in failure.value.detail
+        _extract(path, ocr_engine="none")
+    assert failure.value.reason == "ocr_unsupported"
+    assert "page(s) 2" in failure.value.detail
+    assert "OPEN_NOTEBOOK_ONTOLOGY_OCR_ENGINE" in failure.value.detail
+
+    # The same document read by an engine that returns nothing is also a
+    # failure: an empty OCR result is not a page that was read.
+    import open_notebook.ontology.extraction.pdf as pdf_module
+    from open_notebook.ontology.extraction import ocr as ocr_module
+
+    async def empty_ocr(*args, **kwargs):
+        return ocr_module.OcrWords(words=[], engine="stub", version="1")
+
+    original = pdf_module._ocr_page
+    pdf_module._ocr_page = empty_ocr  # type: ignore[assignment]
+    try:
+        with pytest.raises(ExtractionFailed) as second:
+            _extract(path, ocr_engine="auto")
+    finally:
+        pdf_module._ocr_page = original  # type: ignore[assignment]
+    assert second.value.reason == "page_unreadable"
+    assert "page(s) 2" in second.value.detail
 
 
 def test_an_explicitly_configured_missing_engine_is_unsupported(tmp_path):
@@ -226,21 +254,22 @@ def test_a_merged_data_cell_keeps_the_grid_column_of_later_cells(tmp_path):
     path.write_bytes(
         docx_bytes(
             [("Heading 1", "4.2 Dimensions")],
-            table=[
-                ["Size", "Pressure", "Torque", "Tolerance"],
-                ["DN8/DN16", "3 bar", "22 Nm"],
-            ],
+            table=[["Size", "Pressure", "Torque"], ["DN8", "3 bar", "12 Nm"]],
+            merged_header=False,
             row_span=2,
         )
     )
     result = asyncio.run(extract_docx(path))
     rows = [s for s in result.segments if s.kind == "table_row"]
-    # The spanning first cell owns the first grid slots, so the value after it
-    # is not shifted into the spanning cell's position.
+    # DN8 spans grid columns 1-2, so the value after it is a column-3 cell and
+    # takes column 3's header, not the cell that happens to follow it.
     assert len(rows) == 2
     assert rows[0].locator["column_index"] == 1
+    assert rows[0].locator["column_span"] == 2
     assert rows[0].locator["merged"] == {"columns": 2, "vertical": 0}
-    assert rows[1].locator["column_index"] > 2
+    data = next(row for row in rows if "12 Nm" in row.text)
+    assert data.locator["column"] == "Torque"
+    assert data.locator["column_index"] == 3
 
 
 def test_legacy_office_conversion_uses_a_directory_that_is_removed(

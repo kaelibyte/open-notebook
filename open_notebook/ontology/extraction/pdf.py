@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Sequence
@@ -77,6 +78,8 @@ class _PageText:
     lines: list[Line] = field(default_factory=list)
     label: str | None = None
     used_ocr: bool = False
+    #: Why this page has no usable text layer, when it has none.
+    unreadable: str | None = None
 
 
 @dataclass
@@ -495,10 +498,19 @@ async def extract_pdf(
         ) from error
 
     warnings: list[str] = []
-    workdir = scratch or ocr_module.scratch_directory()
-    workdir.mkdir(parents=True, exist_ok=True)
+    if scratch is not None:
+        workdir = scratch
+        workdir.mkdir(parents=True, exist_ok=True)
+        owned_workdir = None
+    else:
+        # One private directory per extraction, removed with the extraction:
+        # rendered pages are full-resolution copies of the document.
+        owned_workdir = ocr_module.scratch_directory()
+        workdir = owned_workdir
     engine = ocr_module.select_engine(ocr_engine, workdir)
     if ocr_engine in ("vision", "tesseract") and engine != ocr_engine:
+        if owned_workdir is not None:
+            shutil.rmtree(owned_workdir, ignore_errors=True)
         raise ExtractionFailed(
             "ocr_unsupported",
             f"the configured OCR engine {ocr_engine!r} is not available on this machine",
@@ -520,7 +532,21 @@ async def extract_pdf(
                 words=words,
                 plain=plain,
             )
-            if engine and not words:
+            thin = len(normalise_space(plain)) < ocr_min_chars
+            if thin and not engine:
+                # A page with no usable text layer is not "matched and read":
+                # it is a page this installation cannot read, and saying so
+                # is the whole point of the OCR setting.
+                page_text.unreadable = (
+                    "no text layer and no local OCR engine is configured "
+                    "(OPEN_NOTEBOOK_ONTOLOGY_OCR_ENGINE)"
+                )
+                logger.warning(
+                    f"Page {page.page_number} of the PDF has no text layer "
+                    f"({len(normalise_space(plain))} characters) and OCR is disabled"
+                )
+            elif thin:
+                assert engine is not None  # the branch above handled "no engine"
                 try:
                     recognised = await _ocr_page(
                         page,
@@ -533,26 +559,20 @@ async def extract_pdf(
                     page_text.used_ocr = True
                     provenance.setdefault("ocr_version", recognised.version)
                 except ExtractionFailed as error:
-                    warnings.append(
-                        f"page {page.page_number}: no text layer and OCR failed "
-                        f"({error.detail})"
+                    page_text.unreadable = (
+                        f"no text layer and OCR failed ({error.detail})"
                     )
                     logger.warning(
                         f"OCR failed on page {page.page_number} ({error.reason}): "
                         f"{error.detail}"
                     )
                 else:
+                    if not page_text.words:
+                        page_text.unreadable = "OCR read no text from the page"
                     logger.info(
                         f"OCR read page {page.page_number} with "
                         f"{provenance['ocr_engine']} ({len(page_text.words)} words)"
                     )
-            elif engine and len(normalise_space(plain)) < ocr_min_chars:
-                # A watermark or a stray stamp is not a text layer; the page is
-                # kept as extracted and reported, never silently OCR'd over.
-                warnings.append(
-                    f"page {page.page_number}: text layer holds fewer than "
-                    f"{ocr_min_chars} characters"
-                )
             pages.append(page_text)
         page_count = len(document.pages)
     except Exception as error:
@@ -608,6 +628,21 @@ async def extract_pdf(
             )
         )
 
+    if owned_workdir is not None:
+        shutil.rmtree(owned_workdir, ignore_errors=True)
+    unreadable = [page.number for page in pages if page.unreadable]
+    if unreadable:
+        # One unreadable page in a mixed document is exactly the page-loss
+        # that must never be reported as success: the scan is named, and the
+        # item stays un-read until an OCR engine can read it.
+        reasons = sorted({page.unreadable for page in pages if page.unreadable})
+        raise ExtractionFailed(
+            "ocr_unsupported" if not engine else "page_unreadable",
+            "page(s) "
+            + ", ".join(str(number) for number in unreadable)
+            + " could not be read: "
+            + "; ".join(str(reason) for reason in reasons),
+        )
     if not segments:
         raise ExtractionFailed(
             "empty_document",
@@ -628,6 +663,7 @@ async def extract_pdf(
         metadata={
             "pages": page_count,
             "ocr_pages": sum(1 for page in pages if page.used_ocr),
+            "unreadable_pages": [page.number for page in pages if page.unreadable],
             "page_labels": [page.label for page in pages if page.label],
             "clauses": sorted(
                 {

@@ -67,8 +67,9 @@ from open_notebook.ontology.source_store import (
     stored_extract_record,
 )
 
-#: Segments one document may contribute (the repository's per-batch bound,
-#: kept one below so a document's asset, binding and extraction fit too).
+#: Segments one staged batch carries. The remainder of one transaction's bound
+#: (500) leaves room for a document's asset, binding and extraction records, so
+#: a large document is written as several batches instead of being refused.
 MAX_SEGMENTS_PER_BATCH = 400
 
 #: A Source title long enough to read in a list, bounded for the database.
@@ -370,7 +371,9 @@ async def _source_row(source_id: str) -> dict[str, Any] | None:
 
 
 def _ident(record_id: str) -> str:
-    return record_id.partition(":")[2].strip("\u27e8\u27e9")
+    """``table:key`` to the bare identifier, accepting a ``RecordID`` too."""
+    text = record_id if isinstance(record_id, str) else str(record_id)
+    return text.partition(":")[2].strip("\u27e8\u27e9").strip("'")
 
 
 def asset_id_for(corpus: str, sha256: str) -> str:
@@ -563,11 +566,6 @@ def extraction_items(
     extraction = extraction_id_for(
         corpus, source_id, asset, result.parser, result.parser_version
     )
-    if len(result.segments) > MAX_SEGMENTS_PER_BATCH:
-        raise ImportConflict(
-            f"{entry_key} produced {len(result.segments)} segments, above the "
-            f"{MAX_SEGMENTS_PER_BATCH} one batch can stage"
-        )
     items: list[StagedItem] = [
         StagedItem(
             "ontology_extraction",
@@ -668,6 +666,7 @@ class _EntryResult:
     report: ItemReport
     items: list[StagedItem] = field(default_factory=list)
     reused: bool = True
+    batches: int = 0
 
 
 async def _process_entry(
@@ -680,6 +679,8 @@ async def _process_entry(
     expected: Mapping[str, Any],
     content_label: str | None,
     batch_index: int,
+    staged_extraction: str = "missing",
+    stage: bool = True,
 ) -> _EntryResult:
     """Extract one entry, create or reuse its Source, and stage its records.
 
@@ -707,10 +708,35 @@ async def _process_entry(
         return _EntryResult(report=report)
     report.store_sha256 = digest
 
+    created_here = False
+    if existing is None:
+        # An earlier attempt may have committed a Source and then failed
+        # before staging its binding; the Source's provenance names this
+        # manifest key, so it is reused instead of writing a second one.
+        existing = await _recover_unbound_source(options.corpus, digest, entry.key)
     matched_existing = existing is not None and existing.sha256 == digest
     result: ExtractionResult | None = None
+    if matched_existing and staged_extraction == "missing":
+        # An earlier attempt wrote the Source but did not finish staging. The
+        # stored extract is still this importer's, so it is re-staged instead
+        # of being read again, and the extraction becomes complete.
+        assert existing is not None
+        stored = await _source_row(existing.id)
+        if stored and stored_extract_matches(
+            stored.get("processing_info"),
+            asset_sha256=digest,
+            full_text=stored.get("full_text"),
+        ):
+            result = _result_from_stored(
+                stored,
+                {"entry_key": entry.key, "extract_sha256": ""},
+                entry.key,
+            )
+            report.outcome = REEXTRACTED
+            report.source_id = existing.id
     if (
-        matched_existing
+        result is None
+        and matched_existing
         and expected.get("extract_sha256")
         and expected.get("extraction_version") == EXTRACTION_VERSION
     ):
@@ -798,6 +824,7 @@ async def _process_entry(
             full_text=result.text,
             processing_info=processing_info,
         )
+        created_here = True
         report.outcome = CREATED
     await link_source(report.source_id, options.notebook_ids)
     items = asset_items(
@@ -817,39 +844,77 @@ async def _process_entry(
         notebook_ids=options.notebook_ids,
         entry_key=entry.key,
     )
-    if len(items) + 1 > ontology_repository.MAX_BATCH_ITEMS:
-        report.outcome = FAILED
-        report.reason = "batch_too_large"
-        report.detail = (
-            f"the extraction produced {len(items)} records, more than one batch "
-            f"can hold ({ontology_repository.MAX_BATCH_ITEMS - 1})"
-        )
-        return _EntryResult(report=report)
     report.asset_key = items[0].resolved_key()
     report.extraction_key = items[2].resolved_key()
+    if not stage:
+        # Readiness verification only (dry run). Nothing is staged.
+        return _EntryResult(report=report, items=items)
+    batches = _split_batches(items)
     try:
-        await ontology_repository.stage_batch(
-            options.corpus,
-            list(options.notebook_ids),
-            items,
-            batch_index=batch_index,
-            kind="staged",
-            parent_snapshot=options.expected_snapshot,
-        )
+        # A replay of a partial attempt starts from an empty extraction, so it
+        # either completes or leaves nothing that claims to be complete.
+        await _clear_extraction(report.extraction_key or "")
+        for offset, batch in enumerate(batches):
+            await ontology_repository.stage_batch(
+                options.corpus,
+                list(options.notebook_ids),
+                batch,
+                batch_index=batch_index + offset,
+                kind="staged",
+                parent_snapshot=options.expected_snapshot,
+            )
     except ontology_repository.PublishConflict as error:
         report.outcome = FAILED
         report.reason = "snapshot_conflict"
         report.detail = str(error)
+        if created_here:
+            await _remove_unbound_source(options.corpus, report.source_id, entry.key)
         return _EntryResult(report=report)
-    return _EntryResult(report=report, items=items)
+    except InvalidInputError as error:
+        # A batch the schema or the source check rejected: the item fails
+        # whole, and the caller moves on to the next document.
+        report.outcome = FAILED
+        report.reason = "staging_rejected"
+        report.detail = str(error)
+        if created_here:
+            await _remove_unbound_source(options.corpus, report.source_id, entry.key)
+        return _EntryResult(report=report)
+    return _EntryResult(report=report, items=items, batches=len(batches))
 
 
-def source_id_for(corpus: str, content_sha256: str) -> str:
-    """The managed Source for one asset version of one corpus."""
-    digest = hashlib.sha256(f"{corpus}\n{content_sha256}".encode("utf-8")).hexdigest()[
-        :40
-    ]
-    return f"source:ontology_{digest}"
+async def _clear_extraction(extraction_id: str) -> None:
+    """Drop an interrupted attempt's extraction row so its segments can land.
+
+    The segments of a partial batch are keyed by their own content, so a
+    replay upserts them; the extraction row is a single record keyed by the
+    asset, so re-staging it is safe once the segment rows are known.
+    """
+    if not extraction_id:
+        return
+    await _query(
+        "DELETE type::thing($table, $ident);",
+        {"table": "ontology_extraction", "ident": _ident(extraction_id)},
+    )
+
+
+def _split_batches(items: Sequence[StagedItem]) -> list[list[StagedItem]]:
+    """Split one document's records into transactions the repository accepts.
+
+    The asset, binding and extraction records lead, so the first batch always
+    creates them, and each batch may carry at most ``MAX_SEGMENTS_PER_BATCH``
+    segments. Every batch is applied in order under the snapshot's staged
+    guard, so a failure mid-way leaves the snapshot alone until the item is
+    retried and its records are replayed by key.
+    """
+    head = list(items[:3])
+    segments = list(items[3:])
+    if len(head) + len(segments) <= MAX_SEGMENTS_PER_BATCH:
+        return [head + segments]
+    batches: list[list[StagedItem]] = []
+    for offset in range(0, len(segments), MAX_SEGMENTS_PER_BATCH):
+        chunk = segments[offset : offset + MAX_SEGMENTS_PER_BATCH]
+        batches.append((head + chunk) if offset == 0 else chunk)
+    return batches
 
 
 def _as_object(value: Any) -> dict[str, Any]:
@@ -893,6 +958,105 @@ def _result_from_stored(
         provenance=dict(info.get("provenance") or {}),
         warnings=list(info.get("warnings") or []),
     )
+
+
+async def _bound_source(
+    corpus: str, notebook_ids: Sequence[str], entry_key: str
+) -> SourceRef | None:
+    """The Source a corpus binding records for this manifest key, if any."""
+    return await _existing_source(corpus, notebook_ids, entry_key)
+
+
+def source_id_for(corpus: str, content_sha256: str) -> str:
+    """The managed Source one asset version of one corpus is stored under."""
+    digest = hashlib.sha256(f"{corpus}\n{content_sha256}".encode("utf-8")).hexdigest()[
+        :40
+    ]
+    return f"source:ontology_{digest}"
+
+
+async def _recover_unbound_source(
+    corpus: str, content_sha256: str, entry_key: str
+) -> SourceRef | None:
+    """A Source an earlier attempt committed but could not bind.
+
+    The Source id is derived from the corpus and the bytes, and its
+    provenance names the manifest key, so it is found again without a binding.
+    Reusing it keeps one Source per asset version and lets the retry stage the
+    binding that is missing, instead of leaving a Source linked to a notebook
+    with nothing behind it. A Source whose records already belong to another
+    corpus is left alone.
+    """
+    row = await _source_row(source_id_for(corpus, content_sha256))
+    if row is None:
+        return None
+    info = _as_object(row.get("processing_info"))
+    if info.get("manifest_key") != entry_key:
+        return None
+    if info.get("parser_input_sha256") != content_sha256:
+        return None
+    return SourceRef(
+        id=source_id_for(corpus, content_sha256),
+        sha256=content_sha256,
+        notebook_ids=[],
+    )
+
+
+async def _remove_unbound_source(corpus: str, source_id: str, entry_key: str) -> None:
+    """Remove a Source this attempt created when its records did not land.
+
+    A Source is written before its records are staged, because staging needs
+    its id. When staging fails the Source must not stay linked to a notebook
+    with no ontology binding: it is removed again, with the same derived id and
+    provenance check a recovery uses, so only the row this attempt created is
+    touched. A linked Source the database refuses to delete is reported and
+    kept, which the next import reconciles.
+    """
+    row = await _source_row(source_id)
+    if row is None:
+        return
+    info = _as_object(row.get("processing_info"))
+    if info.get("manifest_key") != entry_key:
+        return
+    bound = await _query(
+        "SELECT id FROM ontology_source_binding "
+        "WHERE source = type::thing('source', $id) AND status = 'active';",
+        {"id": _ident(source_id)},
+    )
+    if _rows(bound):
+        return
+    del corpus
+    try:
+        await _query("DELETE type::thing('source', $id);", {"id": _ident(source_id)})
+    except Exception as error:  # never mask the staging failure
+        logger.warning(
+            f"Could not remove the source left by a failed import of {entry_key}: {error}"
+        )
+
+
+async def _staged_extraction(corpus: str, extraction_id: str) -> str:
+    """``complete``, ``partial`` or ``missing`` for an extraction's records."""
+    del corpus
+    if not extraction_id:
+        return "missing"
+    extraction = _first_row(
+        await _query(
+            "SELECT segment_count, source FROM type::thing($table, $ident);",
+            {"table": "ontology_extraction", "ident": _ident(extraction_id)},
+        )
+    )
+    if extraction is None:
+        return "missing"
+    expected = int(extraction.get("segment_count") or 0)
+    counted = await _query(
+        "SELECT VALUE id FROM ontology_segment WHERE source = type::thing('source', $ident);",
+        {"ident": _ident(str(extraction.get("source") or ""))},
+    )
+    values = counted if isinstance(counted, list) else [counted]
+    found = len([value for value in values if value])
+    if found <= 0:
+        return "missing"
+    return "complete" if found >= expected else "partial"
 
 
 async def _existing_source(
@@ -994,6 +1158,69 @@ async def run_import(
         raise
 
 
+async def _verify_importable(
+    *,
+    root: Path,
+    manifest: Manifest,
+    inventory: Any,
+    options: ImportOptions,
+    extract: ExtractFn,
+) -> dict[str, Any]:
+    """Read every matched item so a dry run reports what an import would find.
+
+    A dry run stages nothing and publishes nothing, but it still parses each
+    file: the failures that matter (a scanned page nobody can read, a document
+    without a text layer, a converter that is not installed) happen inside the
+    extractor, and an inventory that only inspects signatures would report them
+    as matched. The managed Source is written so a later import over the same
+    bytes is not charged twice for OCR, and no ontology record is staged.
+    """
+    items: list[ItemReport] = []
+    for item in inventory.items:
+        if item.outcome != MATCHED:
+            items.append(
+                ItemReport(
+                    key=item.key,
+                    outcome=SKIPPED,
+                    label=item.label,
+                    collection=item.collection,
+                    reason=item.reason,
+                    detail=item.detail,
+                )
+            )
+            continue
+        entry = next(entry for entry in manifest.items if entry.key == item.key)
+        existing = await _bound_source(options.corpus, options.notebook_ids, entry.key)
+        expected = await _existing_extraction(existing.id) if existing else {}
+        staged = (
+            await _staged_extraction(
+                options.corpus, str(expected.get("extraction_key") or "")
+            )
+            if expected
+            else "missing"
+        )
+        outcome = await _process_entry(
+            root=root,
+            entry=entry,
+            options=options,
+            extract=extract,
+            existing=existing,
+            expected=expected,
+            content_label=options.body or item.label,
+            batch_index=1,
+            staged_extraction=staged,
+            stage=False,
+        )
+        items.append(outcome.report)
+    return {
+        "items": [item.as_dict() for item in items],
+        "counts": _report_counts(items),
+        "errors": [
+            f"{item.key}: {item.reason}" for item in items if item.outcome == FAILED
+        ],
+    }
+
+
 async def _run(
     *,
     job_id: str,
@@ -1022,25 +1249,28 @@ async def _run(
         "duration_seconds": 0.0,
     }
     if options.dry_run:
-        report["items"] = [
-            ItemReport(
-                key=item.key,
-                outcome=SKIPPED if item.outcome != MATCHED else CREATED,
-                label=item.label,
-                collection=item.collection,
-                reason=None if item.outcome == MATCHED else item.reason,
-                detail=None if item.outcome == MATCHED else item.detail,
-                store_sha256=item.sha256,
-            ).as_dict()
-            for item in inventory.items
-        ]
+        report.update(
+            await _verify_importable(
+                root=resolved_root,
+                manifest=manifest,
+                inventory=inventory,
+                options=options,
+                extract=extract,
+            )
+        )
+        counts = report["counts"]
+        importable = len(inventory.importable)
+        ready = counts[CREATED] + counts[REUSED] + counts[REEXTRACTED]
+        status = "succeeded" if ready == importable else "partial"
+        if importable and ready == 0:
+            status = "failed"
         report["duration_seconds"] = round(time.monotonic() - started, 3)
         await update_job(
             job_id,
-            status="succeeded",
+            status=status,
             finished_at=_now(),
             item_count=len(inventory.items),
-            document_count=report["document_count"],
+            document_count=ready,
             reference_count=report["reference_count"],
             report=json.dumps(report),
         )
@@ -1086,10 +1316,15 @@ async def _run(
             continue
         entry = next(entry for entry in manifest.items if entry.key == item.key)
         content_label = options.body or item.label
-        existing = await _existing_source(
-            options.corpus, options.notebook_ids, entry.key
-        )
+        existing = await _bound_source(options.corpus, options.notebook_ids, entry.key)
         expected = await _existing_extraction(existing.id) if existing else {}
+        staged = (
+            await _staged_extraction(
+                options.corpus, str(expected.get("extraction_key") or "")
+            )
+            if expected
+            else "missing"
+        )
         # Each staged batch is one transaction, so it needs a batch index of
         # its own: an item that stages nothing must not consume one.
         outcome = await _process_entry(
@@ -1101,16 +1336,18 @@ async def _run(
             expected=expected,
             content_label=content_label,
             batch_index=batch_index,
+            staged_extraction=staged,
         )
-        if outcome.items:
+        if outcome.batches:
             report["batches"].append(
                 {
                     "index": batch_index,
                     "key": entry.key,
                     "items": len(outcome.items),
+                    "transactions": outcome.batches,
                 }
             )
-            batch_index += 1
+            batch_index += outcome.batches
             staged_segments += len(outcome.items) - 2
         items_report.append(outcome.report)
 
