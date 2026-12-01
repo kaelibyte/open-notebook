@@ -115,7 +115,7 @@ async def test_model_manager_rejects_hosted_model_before_factory(monkeypatch):
             AsyncMock(return_value=False),
         ),
         patch("open_notebook.ai.models.AIFactory.create_language") as factory,
-        pytest.raises(ConfigurationError, match="not local-capable"),
+        pytest.raises(ConfigurationError, match="no configured endpoint"),
     ):
         await ModelManager().get_model(model.id)
     factory.assert_not_called()
@@ -131,7 +131,7 @@ async def test_model_manager_guard_sees_final_kwargs(monkeypatch):
         patch.object(Model, "get_credential_obj", AsyncMock(return_value=credential)),
         patch("open_notebook.ai.models.validate_url", AsyncMock()),
         patch("open_notebook.ai.models.AIFactory.create_language") as factory,
-        pytest.raises(ConfigurationError, match="approved local model endpoint"),
+        pytest.raises(ConfigurationError, match="not in the role allowlist"),
     ):
         await ModelManager().get_model(
             model.id, base_url="https://hosted.example/v1", max_tokens=100
@@ -151,7 +151,7 @@ async def test_unlinked_ollama_rejects_stale_higher_precedence_env(monkeypatch):
             Credential, "get_by_provider", AsyncMock(return_value=[credential])
         ),
         patch("open_notebook.ai.models.AIFactory.create_language") as factory,
-        pytest.raises(ConfigurationError, match="approved local model endpoint"),
+        pytest.raises(ConfigurationError, match="not in the role allowlist"),
     ):
         await ModelManager().get_model(model.id)
     factory.assert_not_called()
@@ -289,6 +289,93 @@ async def test_guard_ask_models_rejects_hosted_default_embedding(monkeypatch):
         patch.object(DefaultModels, "get_instance", AsyncMock(return_value=defaults)),
         patch.object(Model, "get", AsyncMock(return_value=embedding)),
         patch.object(Credential, "get_by_provider", AsyncMock(return_value=[])),
-        pytest.raises(ConfigurationError, match="not local-capable"),
+        pytest.raises(ConfigurationError, match="no configured endpoint"),
     ):
         await guard_ask_models(*selected)
+
+
+@pytest.mark.asyncio
+async def test_model_manager_allows_a_hosted_provider_on_an_allowlisted_endpoint(
+    monkeypatch,
+):
+    """The allowlist, not the provider name, decides what ontology mode runs."""
+    _enable(monkeypatch, model="http://model.local/v1")
+    monkeypatch.setattr("open_notebook.ai.models._revalidate_config_urls", AsyncMock())
+    model = _model(provider="openai", credential="credential:test")
+    credential = _credential(provider="openai", base_url="http://model.local/v1")
+    factory_result = SimpleNamespace()
+    with (
+        patch.object(Model, "get", AsyncMock(return_value=model)),
+        patch.object(Model, "get_credential_obj", AsyncMock(return_value=credential)),
+        patch.object(Credential, "get_by_provider", AsyncMock(return_value=[])),
+        patch(
+            "open_notebook.ai.models.AIFactory.create_language",
+            return_value=factory_result,
+        ) as factory,
+    ):
+        result = await ModelManager().get_model(model.id)
+
+    assert result is factory_result
+    factory.assert_called_once_with(
+        model_name="test-model",
+        provider="openai",
+        config={"base_url": "http://model.local/v1"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_model_manager_rejects_a_hosted_provider_on_a_hosted_endpoint(
+    monkeypatch,
+):
+    _enable(monkeypatch)
+    monkeypatch.setattr("open_notebook.ai.models._revalidate_config_urls", AsyncMock())
+    model = _model(provider="openai", credential="credential:test")
+    credential = _credential(provider="openai", base_url="https://api.openai.com/v1")
+    with (
+        patch.object(Model, "get", AsyncMock(return_value=model)),
+        patch.object(Model, "get_credential_obj", AsyncMock(return_value=credential)),
+        patch.object(Credential, "get_by_provider", AsyncMock(return_value=[])),
+        patch("open_notebook.ai.models.AIFactory.create_language") as factory,
+        pytest.raises(ConfigurationError, match="not in the role allowlist"),
+    ):
+        await ModelManager().get_model(model.id)
+    factory.assert_not_called()
+
+
+class TestCredentialManagementGuards:
+    def test_hosted_credential_with_allowlisted_url_is_accepted(self):
+        from open_notebook.ontology.local_only import guard_credential_config
+
+        guard_credential_config(
+            "openai",
+            {"base_url": "http://model.local/v1"},
+            OntologySettings(
+                enabled=True,
+                model_endpoints=(Endpoint.parse("http://model.local/v1"),),
+            ),
+        )
+
+    def test_hosted_credential_with_hosted_url_is_rejected(self):
+        from open_notebook.ontology.local_only import guard_credential_config
+
+        with pytest.raises(ConfigurationError, match="not approved in ontology mode"):
+            guard_credential_config(
+                "openai",
+                {"base_url": "https://api.openai.com/v1"},
+                OntologySettings(
+                    enabled=True,
+                    model_endpoints=(Endpoint.parse("http://model.local/v1"),),
+                ),
+            )
+
+    def test_ollama_credential_keeps_its_local_default(self):
+        from open_notebook.ontology.local_only import guard_credential_config
+
+        guard_credential_config(
+            "ollama",
+            {},
+            OntologySettings(
+                enabled=True,
+                model_endpoints=(Endpoint.parse("http://localhost:11434"),),
+            ),
+        )

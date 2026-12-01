@@ -396,7 +396,7 @@ class TestPodcastBoundaries:
             patch("commands.podcast_commands.create_podcast", create_podcast),
             patch("open_notebook.podcasts.models.PodcastEpisode.save", AsyncMock()),
         ):
-            with pytest.raises(ConfigurationError, match="not local-capable"):
+            with pytest.raises(ConfigurationError, match="no configured endpoint"):
                 await generate_podcast_command(make_input())
 
         create_podcast.assert_not_called()

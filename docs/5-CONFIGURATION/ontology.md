@@ -91,7 +91,7 @@ Each of the three allowlists is a role:
 
 An approved endpoint is an absolute `http` or `https` URL without credentials, query or fragment. Matching is exact on scheme, host and port, plus a path prefix on segment boundaries. Wildcard hosts are not allowed. A model origin does not authorize embedding or parser traffic. Ollama and oMLX receive no per-modality base URL when configured from the environment, so for those two providers an approved origin also admits the provider's own request paths on that same origin.
 
-A provider's name alone is never enough. Only `ollama`, `omlx`, `openai_compatible` and `anthropic_compatible` are treated as local-capable, and each selected model must also resolve to an approved endpoint for its modality. A hosted provider, a local-capable provider with no URL, or a URL outside the allowlist is rejected. This includes stale higher-precedence environment variables, for example a hosted `OLLAMA_BASE_URL` overriding a local `OLLAMA_API_BASE`.
+A provider's name never decides. A model, credential and management endpoint are allowed only when the endpoint the client will actually call resolves into the allowlist for that role. The resolved endpoint comes from the credential or request first, then the provider's own variables (for example `OPENAI_BASE_URL`, `MISTRAL_BASE_URL` or `AZURE_OPENAI_ENDPOINT`). A provider with no configured endpoint is rejected, because its client would fall back to a public service. Vertex is never allowed, since its clients take no configurable endpoint. A stale higher-precedence variable is still judged, for example a hosted `OLLAMA_BASE_URL` overriding a local `OLLAMA_API_BASE`.
 
 ### Parsers
 
