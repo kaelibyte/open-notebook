@@ -2178,40 +2178,62 @@ async def append_matrix(
     scope = list(record.get("notebook_keys") or [])
     if not scope:
         raise InvalidInputError("a matrix names the notebooks it was evaluated in")
-    columns = {
-        "matrix_id": _literal(key),
-        "corpus": _literal_id(parsed_corpus),
-        "snapshot": _literal_id(parse_snapshot_id(snapshot_id)),
-        "snapshot_key": _literal(snapshot_id),
-        "profile_sha256": _literal(str(record["profile_sha256"])),
-        "scope_sha256": _literal(str(record["scope_sha256"])),
-        "scope": "[" + ", ".join(_literal_id(_as_id(item)) for item in scope) + "]",
-        "notebook_keys": _literal([_as_id(item) for item in scope]),
-        "binding_generation": _literal(int(record.get("binding_generation") or 0)),
-        "actor": _literal(str(record.get("actor") or "unrecorded")),
-        "session": _literal(record.get("session") or {}),
-        "document": _literal(str(record["document"])),
-        "outcome_counts": _literal(record.get("outcome_counts") or {}),
-    }
-    # ``=`` rather than ``:``: this parser reads ``field: "a:b"`` as an
-    # assignment operator followed by another colon and rejects it, and a
+    # Values are bound, never interpolated: a matrix carries the request's own
+    # profile and session text. ``=`` rather than ``:`` because this parser
+    # reads ``field: "a:b"`` as an assignment followed by another colon, and a
     # matrix's id is itself ``table:id``.
-    assignments = ", ".join(
-        f"{_field_name(name)} = {value}" for name, value in columns.items()
-    )
     try:
-        await _execute(
-            f"CREATE {_literal_id(key)} SET {assignments};",
+        await _create_matrix_record(
+            "CREATE type::thing($_m_table, $_m_ident) SET "
+            "matrix_id = $_m_id, "
+            "corpus = type::thing($_m_corpus_table, $_m_corpus_ident), "
+            "snapshot = type::thing($_m_snapshot_table, $_m_snapshot_ident), "
+            "snapshot_key = $_m_snapshot_key, "
+            "profile_sha256 = $_m_profile_sha256, "
+            "scope_sha256 = $_m_scope_sha256, "
+            "scope = array::map($_m_scope, |$nb| type::thing('notebook', $nb)), "
+            "notebook_keys = $_m_notebook_keys, "
+            "binding_generation = $_m_binding_generation, "
+            "actor = $_m_actor, session = $_m_session, document = $_m_document, "
+            "outcome_counts = $_m_outcome_counts;",
+            {
+                "_m_table": "ontology_applicability_matrix",
+                "_m_ident": _ident(key),
+                "_m_id": key,
+                **_matrix_link("corpus", parsed_corpus),
+                **_matrix_link("snapshot", parse_snapshot_id(snapshot_id)),
+                "_m_snapshot_key": snapshot_id,
+                "_m_profile_sha256": str(record["profile_sha256"]),
+                "_m_scope_sha256": str(record["scope_sha256"]),
+                "_m_scope": [_ident(_as_id(item)) for item in scope],
+                "_m_notebook_keys": [_as_id(item) for item in scope],
+                "_m_binding_generation": int(record.get("binding_generation") or 0),
+                "_m_actor": str(record.get("actor") or "unrecorded"),
+                "_m_session": dict(record.get("session") or {}),
+                "_m_document": str(record["document"]),
+                "_m_outcome_counts": dict(record.get("outcome_counts") or {}),
+            },
         )
-        return
     except (DatabaseOperationError, RuntimeError) as error:
         existing = await _read_one(
             "ontology_applicability_matrix",
             _ident(key),
         )
         if existing is not None:
+            # A replay of the same evaluation: the first record stands.
             return
         raise DatabaseOperationError(f"Could not record {key}: {error}") from error
+
+
+async def _create_matrix_record(statement: str, variables: Mapping[str, Any]) -> None:
+    """Create one matrix record, failing if its key already exists."""
+    await _execute(statement, variables)
+
+
+def _matrix_link(name: str, record_id: str) -> dict[str, Any]:
+    """The table and identifier a bound link is built from."""
+    table, identifier = _split_id(record_id)
+    return {f"_m_{name}_table": table, f"_m_{name}_ident": identifier}
 
 
 async def matrix_rows(corpus_id: str) -> list[dict[str, Any]]:

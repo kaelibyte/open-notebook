@@ -399,7 +399,14 @@ def _test_conditions(side: AssertionSide) -> list[RequirementCondition]:
                 found.append(
                     _condition(entry, origin="claim", aliases=frozenset(), locator=None)
                 )
-    for entry in side.payload.get("test_conditions") or []:
+    test = side.payload.get("test")
+    nested = test.get("conditions") if isinstance(test, Mapping) else None
+    statements = list(side.payload.get("test_conditions") or [])
+    if isinstance(nested, list):
+        # ``claim_payload()`` files the settings the value was read under
+        # (``at 120 °C``) here, beside the method they were read to.
+        statements.extend(nested)
+    for entry in statements:
         if not isinstance(entry, Mapping):
             continue
         parameter = parameter_of(entry.get("parameter") or entry.get("kind"))
@@ -586,10 +593,12 @@ def _test_conditions_compatible(
             False,
             "only one side states the test conditions its value holds under",
         )
-    for condition in left_conditions:
+    for condition in [*left_conditions, *right_conditions]:
         matches = [
             other
-            for other in right_conditions
+            for other in (
+                right_conditions if condition in left_conditions else left_conditions
+            )
             if other.parameter == condition.parameter
         ]
         if not matches:

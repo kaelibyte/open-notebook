@@ -155,6 +155,169 @@ def test_a_requirement_whose_trigger_is_unsettled_but_satisfiable_is_conditional
     assert trigger["locator"] == {"page": 12, "clause": "4.2"}
 
 
+def test_a_range_the_condition_straddles_is_not_excluded():
+    # The hose's known temperature extent is -40 °C to 150 °C and the
+    # requirement governs only above 120 °C: some of the part's stated range
+    # meets it and some does not, so the row is not excluded by evidence that
+    # only half the range disagrees.
+    profile = {
+        "drawing": "D-4711",
+        "application": {"material": "EPDM", "nominal_size": "16 mm"},
+        "range": {"temperature": {"low": "-40 °C", "high": "150 °C"}},
+    }
+    condition = {
+        "parameter": "temperature",
+        "operator": "min",
+        "value": {
+            "kind": "number",
+            "raw": "120 °C",
+            "number": 120.0,
+            "unit": "°C",
+            "dimension": "temperature",
+            "normalized": 120.0,
+            "normalized_unit": "°C",
+            "comparable": True,
+            "note": None,
+            "tolerance": None,
+        },
+        "raw": "above 120 °C",
+    }
+    requirement = _requirement(applies_to=[condition])
+
+    row = _one(profile, requirement, editions=[HELD_EDITION])
+
+    assert row["outcome"] in (app.CONDITIONAL, app.UNDETERMINED)
+    assert row["outcome"] != app.EXCLUDED
+
+
+def test_a_range_wholly_outside_the_condition_is_excluded():
+    profile = {
+        "drawing": "D-4711",
+        "application": {"material": "EPDM", "nominal_size": "16 mm"},
+        "range": {"temperature": {"low": "-40 °C", "high": "80 °C"}},
+    }
+    condition = {
+        "parameter": "temperature",
+        "operator": "min",
+        "value": {
+            "kind": "number",
+            "raw": "120 °C",
+            "number": 120.0,
+            "unit": "°C",
+            "dimension": "temperature",
+            "normalized": 120.0,
+            "normalized_unit": "°C",
+            "comparable": True,
+            "note": None,
+            "tolerance": None,
+        },
+        "raw": "above 120 °C",
+    }
+    requirement = _requirement(applies_to=[condition])
+
+    row = _one(profile, requirement, editions=[HELD_EDITION])
+
+    # Every value the part states fails the condition, so it does not govern;
+    # the range also leaves the operating envelope open, so no row governs.
+    assert row["conditions"][0]["state"] == "false"
+    assert row["outcome"] != app.APPLIES
+
+
+def test_two_named_dimensions_are_both_kept():
+    profile = app.parse_profile(
+        {
+            "drawing": "D-4711",
+            "application": {"nominal_size": "DN16", "outer_diameter": "20 mm"},
+        }
+    )
+
+    fields = [item["field"] for item in profile.as_dict()["application"]["dimension"]]
+    assert fields == ["nominal_size", "outer_diameter"]
+
+
+def test_a_nested_test_condition_is_read_for_the_comparison():
+    # ``claim_payload()`` files "at 120 °C" under ``test.conditions``.
+    left = _requirement(
+        name="a",
+        statement="The hose shall withstand at most 150 °C at 120 °C.",
+        test=fx.test_method(
+            "per ISO 1402",
+            [
+                {
+                    "kind": "at",
+                    "value": {"kind": "number", "raw": "120 °C", "number": 120.0},
+                }
+            ],
+        ),
+    )
+    right = _requirement(
+        name="b",
+        statement="The hose shall withstand at least 170 °C at 80 °C.",
+        stated="170 °C",
+        comparators=fx.comparator("min", "at least"),
+        test=fx.test_method(
+            "per ISO 1402",
+            [
+                {
+                    "kind": "at",
+                    "value": {"kind": "number", "raw": "80 °C", "number": 80.0},
+                }
+            ],
+        ),
+    )
+    left["revision"]["metadata"]["test"] = {
+        "method": "ISO 1402",
+        "conditions": [
+            {
+                "kind": "at",
+                "value": {
+                    "kind": "number",
+                    "raw": "120 °C",
+                    "number": 120.0,
+                    "unit": "°C",
+                },
+            }
+        ],
+    }
+
+    result = _pair(left, right)
+
+    assert result["outcome"] == cmp.INCOMPARABLE
+    assert any(
+        check["check"] == "test_conditions" and not check["passed"]
+        for check in result["checks"]
+    )
+
+
+def test_test_conditions_on_the_right_side_alone_are_reported():
+    left = _requirement(name="a")
+    right = _requirement(
+        name="b",
+        test=fx.test_method(
+            "per ISO 1402:2019",
+            [
+                {
+                    "kind": "at",
+                    "value": {"kind": "number", "raw": "120 °C", "number": 120.0},
+                }
+            ],
+        ),
+    )
+    right["revision"]["metadata"]["test_conditions"] = [
+        {
+            "parameter": "pressure",
+            "value": {"kind": "number", "raw": "2 bar", "number": 2.0},
+        }
+    ]
+
+    result = _pair(left, right)
+
+    assert any(
+        check["check"] == "test_conditions" and not check["passed"]
+        for check in result["checks"]
+    )
+
+
 def app_condition_temperature():
     """``When the ambient temperature exceeds 150 °C`` as a scope condition."""
     return {
@@ -851,7 +1014,10 @@ def test_temperature_units_are_normalised_before_they_are_compared():
 
     row = _one(profile, requirement, editions=[HELD_EDITION])
 
-    assert row["outcome"] == app.EXCLUDED
+    # Every value the part states fails the condition, so it does not govern;
+    # the range also leaves the operating envelope open, so no row governs.
+    assert row["conditions"][0]["state"] == "false"
+    assert row["outcome"] != app.APPLIES
     compared = row["conditions"][0]
     assert compared["profile"]["unit"] == "°C"
     assert compared["condition"]["value"]["normalized"] == 110.0

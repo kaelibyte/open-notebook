@@ -997,7 +997,6 @@ def _application_values(source: Any) -> dict[str, Any]:
         if not isinstance(name, str):
             raise InvalidInputError("application keys must be strings")
         parameter = parameter_of(name)
-        named = parameter
         if parameter not in allowed and _is_dimension_name(name):
             # ``outer_diameter: "20 mm"`` states the dimension it names.
             parameter = "dimension"
@@ -1012,8 +1011,10 @@ def _application_values(source: Any) -> dict[str, Any]:
                 + ", ".join(sorted(allowed))
             )
         if parameter in values:
+            # The field name is attached before merging: ``nominal_size`` and
+            # ``outer_diameter`` are two dimensions, not one stated twice.
             merged = _merge_dimensions(
-                values[parameter], _application_value(parameter, value, name)
+                values[parameter], _named_dimension(parameter, value, name)
             )
             if merged is None:
                 raise InvalidInputError(
@@ -1021,21 +1022,47 @@ def _application_values(source: Any) -> dict[str, Any]:
                 )
             values[parameter] = merged
             continue
-        stated = _application_value(parameter, value, name)
-        if (
-            parameter == "dimension"
-            and not isinstance(stated, Mapping)
-            and normalise_term(named) != "dimension"
-        ):
-            # The field it was stated under is the dimension it describes
-            # (``nominal_size: "16 mm"``); a plain ``dimension`` says none.
-            stated = {"field": named, "value": stated}
-        values[parameter] = stated
+        # The field a dimension was stated under is the dimension it
+        # describes (``nominal_size: "16 mm"``); a plain ``dimension`` says
+        # none and leaves the value to name it.
+        values[parameter] = _named_dimension(parameter, value, name)
     if "platform" in values and "application" not in values:
         # A platform is where the part is used: a profile that states only the
         # platform still states the application.
         values["application"] = values["platform"]
     return values
+
+
+def _named_dimension(parameter: str, value: Any, name: str) -> Any:
+    """A second statement of a parameter, with the field name it came under.
+
+    ``{"nominal_size": "DN16", "outer_diameter": "20 mm"}`` states two
+    dimensions, and each keeps the field that names it so the two can be told
+    apart when they are merged.
+    """
+    stated = _application_value(parameter, value, name)
+    if parameter == "dimension":
+        field = _dimension_field(name)
+        if isinstance(stated, Mapping):
+            if field and not stated.get("field"):
+                return {**stated, "field": field}
+            return stated
+        if field:
+            return {"field": field, "value": stated}
+    return stated
+
+
+def _dimension_field(name: str) -> str | None:
+    """The dimension a stated field names, or ``None`` for a plain ``dimension``.
+
+    ``nominal_size`` keeps its own name, because two dimensions stated under
+    different fields (a nominal size and an outer diameter) are separate
+    dimensions, while a bare ``dimension`` names none and is left to the value.
+    """
+    text = normalise_term(name)
+    if not text or text == "dimension":
+        return None
+    return text if _is_dimension_name(name) or text == DIMENSION_FIELD else name.strip()
 
 
 def _merge_dimensions(first: Any, second: Any) -> list[dict[str, Any]] | None:
@@ -1879,6 +1906,20 @@ def _compare_range(
 
     values = extent if extent else [actual]
     if not any(inside(value) for value in values):
+        # No stated value and neither endpoint of a stated range lies inside:
+        # if the whole stated range lies on one side of the condition the
+        # requirement cannot govern, otherwise the range straddles it and
+        # whether the part meets it depends on values nobody recorded.
+        if extent and low_value < min(values) <= max(values) < high_value:
+            return outcome(
+                "pending",
+                "condition_straddled_by_range",
+                f"the part's known {condition.parameter} extent "
+                f"({min(values)!r} to {max(values)!r}) reaches beyond the "
+                f"requirement's {condition.value.raw!r}, so whether it meets "
+                "it depends on values nobody recorded",
+                _trigger(condition, profile, window),
+            )
         return outcome(
             "false",
             "condition_not_met",
