@@ -134,8 +134,11 @@ GROQ_MODEL_TYPES = {
     "speech_to_text": ["whisper"],
 }
 
+#: DeepSeek serves language models only. The current names are deepseek-flash
+#: and deepseek-v4-pro; the old deepseek-chat/reasoner/coder names are retired
+#: by the API, so they are not listed here.
 DEEPSEEK_MODEL_TYPES = {
-    "language": ["deepseek-chat", "deepseek-reasoner", "deepseek-coder"],
+    "language": ["deepseek"],
 }
 
 XAI_MODEL_TYPES = {
