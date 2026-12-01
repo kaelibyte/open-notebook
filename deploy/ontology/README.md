@@ -33,6 +33,12 @@ exact `-f deploy/ontology/docker-compose.yml` path; do not add another `-f`.
   `OPEN_NOTEBOOK_ONTOLOGY_OCR_ENGINE` (this image ships neither Vision nor
   Tesseract, so add one to the image or import text-layer PDFs with `none`),
   and legacy DOC/RTF needs `OPEN_NOTEBOOK_ONTOLOGY_OFFICE_CONVERTER`.
+- Imported Sources can be read as text in the app, but the UI does not open a
+  page, clause or table cell yet, and the original cannot be downloaded. The
+  reviewed applicability matrix, exact evidence viewer and verified publication
+  are later deliverables under #16 (query scope #24, hosted retrieval and Ask
+  #23). Publication routes still return `501` and the snapshot exporter is
+  internal (#31).
 
 An internal network blocks outbound routing, not connections between services
 on that network. The application allowlist must still reject an unapproved
@@ -152,8 +158,11 @@ again; do not remove `notebook-data` or `surreal-data` during an upgrade.
 `notebook-data` is shared by API and worker for uploads, SQLite checkpoints,
 podcast files, and verifier scratch. `surreal-data` holds RocksDB. Back up both
 named volumes together with the encryption key, and keep the key separate from
-the backup. The import root is a host directory outside both volumes: back it
-up too, because an imported Source's text and locators were read from it.
+the backup. The import root is a host directory outside both volumes and outside
+`notebook-data`: an imported Source stores the extracted text and locators only,
+the file is never copied into `uploads/`, and `GET /api/sources/{id}/download`
+cannot serve it (`file_available` is `false`). Back the collection up yourself,
+together with the database, because it is the only copy of the originals.
 
 From the repository root:
 

@@ -84,7 +84,7 @@ These variables activate an opt-in Requirements capability for a protected local
 | `OPEN_NOTEBOOK_ONTOLOGY_OCR_MIN_CHARS` | `32` | Worker | Characters of text layer a page needs before OCR is skipped. A page below this is reported, never silently replaced |
 | `OPEN_NOTEBOOK_ONTOLOGY_OCR_DPI` | `200` | Worker | Resolution a page is rendered at before OCR |
 
-The three endpoint lists are roles, not synonyms. A model origin does not authorize embedding or parser traffic. The API and worker read the same variables, so there is no separate worker allowlist to drift.
+The three endpoint lists are roles, not synonyms. A model origin does not authorize embedding or parser traffic. The API and worker read the same variables, so there is no separate worker allowlist to drift. The list is judged against the endpoint each client actually calls, not against the provider's name (see [Ontology mode](ontology.md#local-only-processing)). Hosted models for ontology retrieval and Ask, and the deployment profile that would allow them with scoped inputs, are pending under #23.
 
 ---
 
