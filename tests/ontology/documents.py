@@ -208,6 +208,7 @@ def docx_bytes(
     *,
     table: list[list[str]] | None = None,
     merged_header: bool = True,
+    row_span: int | None = None,
     footnotes: list[str] | None = None,
 ) -> bytes:
     """A DOCX package written by hand: paragraphs, one table, footnotes.
@@ -215,6 +216,7 @@ def docx_bytes(
     Each paragraph is ``(style, text)`` where style is ``Heading 1``,
     ``Normal`` and so on. ``merged_header`` spans the last two header cells
     into one, which the extractor must report once and mark as merged.
+    ``row_span`` makes the first data cell cover that many grid columns.
     """
     w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
@@ -240,6 +242,10 @@ def docx_bytes(
                 if merged_header and row_index == 0 and cell_index == len(row) - 2:
                     properties = '<w:gridSpan w:val="2"/>'
                 if merged_header and row_index == 0 and cell_index == len(row) - 1:
+                    continue
+                if row_span and row_index == 1 and cell_index == 0:
+                    properties = f'<w:gridSpan w:val="{row_span}"/>'
+                if row_span and row_index == 1 and 0 < cell_index < row_span:
                     continue
                 cells.append(
                     f"<w:tc><w:tcPr>{properties}</w:tcPr><w:p>{run(cell)}</w:p></w:tc>"

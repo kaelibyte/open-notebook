@@ -193,6 +193,20 @@ def test_changed_bytes_become_a_new_asset_version(surreal, tmp_path):
     )
 
 
+def test_a_repeated_line_stays_two_distinct_segments(surreal, tmp_path):
+    seed = _seed()
+    # A plain-text file may legitimately repeat a line; both occurrences must
+    # keep their own segment instead of one id covering both.
+    (tmp_path / "notes.txt").write_text(
+        "Alarm set point 2 bar\nAlarm set point 2 bar\n", encoding="utf-8"
+    )
+    job = _run(tmp_path, _manifest([{"key": "notes.txt"}]), _options(seed))
+    item = _items_by_key(job)["notes.txt"]
+    assert item["outcome"] == "created"
+    assert item["segment_count"] == 2
+    assert _count("ontology_segment") == 2
+
+
 def test_a_scope_and_corpus_mismatch_is_rejected_before_any_write(surreal, tmp_path):
     seed = _seed()
     standard_pdf(tmp_path / "spec.pdf")

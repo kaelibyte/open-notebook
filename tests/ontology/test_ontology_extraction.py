@@ -33,6 +33,7 @@ from open_notebook.ontology.extraction.registry import (
 from tests.ontology.documents import (
     _text_ops,
     build_pdf,
+    docx_bytes,
     office_docx,
     standard_pdf,
 )
@@ -218,6 +219,57 @@ def test_docx_keeps_clauses_table_labels_and_footnotes(tmp_path):
     assert footnote.text == "Values measured per ISO 1402."
     references = next(segment for segment in segments if segment.locator.get("figures"))
     assert references.locator["figures"] == ["table 2"]
+
+
+def test_a_merged_data_cell_keeps_the_grid_column_of_later_cells(tmp_path):
+    path = tmp_path / "merged.docx"
+    path.write_bytes(
+        docx_bytes(
+            [("Heading 1", "4.2 Dimensions")],
+            table=[
+                ["Size", "Pressure", "Torque", "Tolerance"],
+                ["DN8/DN16", "3 bar", "22 Nm"],
+            ],
+            row_span=2,
+        )
+    )
+    result = asyncio.run(extract_docx(path))
+    rows = [s for s in result.segments if s.kind == "table_row"]
+    # The spanning first cell owns the first grid slots, so the value after it
+    # is not shifted into the spanning cell's position.
+    assert len(rows) == 2
+    assert rows[0].locator["column_index"] == 1
+    assert rows[0].locator["merged"] == {"columns": 2, "vertical": 0}
+    assert rows[1].locator["column_index"] > 2
+
+
+def test_legacy_office_conversion_uses_a_directory_that_is_removed(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "legacy.doc"
+    source.write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 64)
+    created: list[Path] = []
+
+    def fake_convert(path, *, outdir, converter):
+        created.append(outdir)
+        # The converter writes a DOCX the reader can open.
+        target = outdir / f"{path.stem}.docx"
+        target.write_bytes(office_docx(tmp_path / "generated.docx").read_bytes())
+        return target
+
+    monkeypatch.setattr(
+        "open_notebook.ontology.extraction.office.convert_to_docx", fake_convert
+    )
+    result = asyncio.run(
+        extract_office(
+            source,
+            converter=type("C", (), {"binary": "/fake/soffice", "version": "x"})(),
+        )
+    )
+    assert result.media_type == "application/msword"
+    assert any(segment.kind == "heading" for segment in result.segments)
+    # The plaintext copy the converter produced does not outlive the extract.
+    assert created and not created[0].exists()
 
 
 def test_legacy_office_without_a_converter_is_unsupported(tmp_path):

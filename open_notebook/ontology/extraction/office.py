@@ -218,6 +218,39 @@ def _is_merge_continuation(cell: Any) -> bool:
     return merge.get(f"{_W}val") not in (None, "restart")
 
 
+def _grid_cells(row: Any) -> list[tuple[int, Any]]:
+    """A row's cells with their grid column, each horizontal span once.
+
+    ``row.cells`` repeats the origin cell for every grid slot a span covers,
+    and the grid is only as wide as the widest row: a column narrower rows
+    never fill simply does not exist there. The kept cell keeps the position
+    that expansion gives it, which is what a header in the same grid has.
+    """
+    cells: list[tuple[int, Any]] = []
+    column = 0
+    for cell in row.cells:
+        span = _merge_span(cell)
+        span_columns = span["columns"] if span is not None else 1
+        if not cells or cells[-1][1] is not cell:
+            cells.append((column, cell))
+        column += span_columns
+    return cells
+
+
+def _header_columns(row: Any) -> list[str]:
+    """The header label of every grid column, repeating a spanning label."""
+    labels: list[str] = []
+    for cell in row.cells:
+        text = _cell_text(cell)
+        span = _merge_span(cell)
+        covered = span["columns"] if span is not None else 1
+        if labels and labels[-1] == text:
+            # py-docx repeated the same merged cell for the next slot.
+            covered -= 1
+        labels.extend([text] * max(covered, 1))
+    return labels
+
+
 def _table_segments(document: Any) -> list[Segment]:
     """One segment per table cell, with its row, column and merge labels."""
     segments: list[Segment] = []
@@ -227,22 +260,11 @@ def _table_segments(document: Any) -> list[Segment]:
             continue
         caption = _nearest_caption(document, table)
         table_label = caption or f"table {table_index}"
-        header = [_cell_text(cell) for cell in rows[0].cells]
+        header = _header_columns(rows[0])
         for row_number, row in enumerate(rows[1:], start=1):
-            # A row's ``cells`` repeats the origin cell of every horizontal
-            # span, so the merge is counted down instead of read twice.
-            cells: list[Any] = []
-            skip = 0
-            for cell in row.cells:
-                if skip:
-                    skip -= 1
-                    continue
-                cells.append(cell)
-                span = _merge_span(cell)
-                if span is not None:
-                    skip = max(span["columns"] - 1, 0)
-            row_label = _cell_text(cells[0]) if cells else ""
-            for column_index, cell in enumerate(cells):
+            cells = _grid_cells(row)
+            row_label = _cell_text(cells[0][1]) if cells else ""
+            for column_index, cell in cells:
                 if _is_merge_continuation(cell):
                     continue
                 text = clean_text(_cell_text(cell))
@@ -462,16 +484,29 @@ async def extract_office(
             "unsupported_format",
             f"{path.suffix or path.name} is not an Office document",
         )
-    workdir = scratch or Path(tempfile.mkdtemp(prefix="ontology-office-"))
-    workdir.mkdir(parents=True, exist_ok=True)
-    converted = await asyncio.to_thread(
-        convert_to_docx, path, outdir=workdir, converter=converter
-    )
-    result = await extract_docx(converted, scratch=workdir)
+    if scratch is not None:
+        # The caller owns the directory and is responsible for removing it.
+        workdir = scratch
+        workdir.mkdir(parents=True, exist_ok=True)
+        result = await _convert_and_read(path, workdir, converter)
+    else:
+        # A private, item-scoped directory: the converted document is a
+        # plaintext copy of the source, so it never outlives the item.
+        with tempfile.TemporaryDirectory(prefix="ontology-office-") as owned:
+            result = await _convert_and_read(path, Path(owned), converter)
     result.parser = "local-converter+python-docx"
     result.media_type = media_type
     result.provenance["converter"] = converter.version if converter else "unknown"
     return result
+
+
+async def _convert_and_read(
+    path: Path, workdir: Path, converter: OfficeConverter | None
+) -> ExtractionResult:
+    converted = await asyncio.to_thread(
+        convert_to_docx, path, outdir=workdir, converter=converter
+    )
+    return await extract_docx(converted, scratch=workdir)
 
 
 def office_capabilities(converter: OfficeConverter | None) -> dict[str, Any]:

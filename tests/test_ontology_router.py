@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from api.auth import PasswordAuthMiddleware
 from api.routers.ontology import include_ontology_router
-from open_notebook.exceptions import InvalidInputError
+from open_notebook.exceptions import ConfigurationError, InvalidInputError
 from open_notebook.ontology.config import reset_ontology_settings
 from open_notebook.ontology.readiness import OntologyReadiness
 
@@ -207,21 +207,22 @@ def test_import_requires_a_manifest_key_and_a_configured_root(monkeypatch, tmp_p
         "Authorization": f"Bearer {APP_PASSWORD}",
         "X-Open-Notebook-Operator-Token": OPERATOR_TOKEN,
     }
+    # A configuration failure is a typed error: on the real app it is 422, and
+    # a bare test app without the handler re-raises it here.
     with patch(
         "api.routers.ontology.evaluate_readiness",
         new=AsyncMock(return_value=_ready()),
     ):
-        without_root = client.post(
-            "/api/ontology/imports",
-            headers=headers,
-            json={
-                "manifest_key": "manifest.json",
-                "corpus": "c",
-                "notebook_ids": ["n"],
-            },
-        )
-    assert without_root.status_code == 503
-    assert "import_root" in without_root.json()["detail"]
+        with pytest.raises(ConfigurationError):
+            client.post(
+                "/api/ontology/imports",
+                headers=headers,
+                json={
+                    "manifest_key": "manifest.json",
+                    "corpus": "c",
+                    "notebook_ids": ["n"],
+                },
+            )
 
     monkeypatch.setenv("OPEN_NOTEBOOK_ONTOLOGY_IMPORT_ROOT", str(tmp_path))
     reset_ontology_settings()

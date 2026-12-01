@@ -205,7 +205,7 @@ async def create_job(
         "expected_snapshot = $expected, "
         "notebook_keys = $notebooks, status = $status, dry_run = $dry_run, "
         "command_id = $command_id, note = $note, item_count = 0, "
-        "document_count = 0, reference_count = 0, report = {};",
+        "document_count = 0, reference_count = 0, report = $report;",
         {
             "table": _job_table(),
             "id": job_id,
@@ -221,6 +221,7 @@ async def create_job(
             "dry_run": dry_run,
             "command_id": command_id,
             "note": note,
+            "report": json.dumps({}),
         },
     )
     job = await get_job(job_id)
@@ -243,7 +244,11 @@ async def update_job(job_id: str, **fields: Any) -> None:
         if name in ("id", "job_id", "key"):
             raise InvalidInputError("a job's identity is not editable")
         placeholder = f"$f_{name}"
-        assignments.append(f"{name} = {placeholder}")
+        if name in ("started_at", "finished_at"):
+            # Migration 30 types these as datetime; a string would be rejected.
+            assignments.append(f"{name} = <datetime>{placeholder}")
+        else:
+            assignments.append(f"{name} = {placeholder}")
         variables[f"f_{name}"] = value
     if not assignments:
         return
@@ -387,11 +392,18 @@ def extraction_id_for(
 
 
 def segment_id_for(corpus: str, extraction: str, segment: Segment) -> str:
-    """A segment's identity is its position and its words, not the parse run."""
+    """A segment's identity is its place in the extraction and its words.
+
+    The ordinal is part of the key because a document may legitimately repeat
+    a line (a plain-text file with the same line twice); the text alone would
+    give both occurrences one id and lose one of them. It is the extract's own
+    sequence number, so an unchanged file still produces the same keys.
+    """
     return ontology_repository.make_key(
         "ontology_segment",
         corpus,
         extraction,
+        segment.ordinal,
         segment.kind,
         segment.locator,
         sha256_bytes(segment.text.encode("utf-8")),
@@ -927,8 +939,9 @@ async def _existing_extraction(source_id: str) -> dict[str, str | None]:
 # The run
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+def _now() -> datetime:
+    """A timezone-aware timestamp, which the driver binds as a datetime."""
+    return datetime.now(timezone.utc)
 
 
 def _report_counts(items: Sequence[ItemReport]) -> dict[str, int]:

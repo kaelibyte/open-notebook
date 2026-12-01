@@ -7,7 +7,11 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 
 from api.command_service import CommandService
-from open_notebook.exceptions import InvalidInputError, OpenNotebookError
+from open_notebook.exceptions import (
+    ConfigurationError,
+    InvalidInputError,
+    OpenNotebookError,
+)
 from open_notebook.ontology import importer
 from open_notebook.ontology import manifest as manifest_module
 from open_notebook.ontology.auth import OperatorIdentity, require_operator
@@ -111,12 +115,10 @@ async def create_ontology_import(
             )
     settings = get_ontology_settings()
     if settings.import_root is None:
-        # Report configuration before a long body is walked for a manifest key
+        # A configuration-domain failure, answered as 422 by the app's typed
+        # handler. It is raised before a body is walked for a manifest key
         # that could never be resolved.
-        raise HTTPException(
-            status_code=503,
-            detail="Ontology import root is not configured (import_root)",
-        )
+        raise ConfigurationError("Ontology import root is not configured (import_root)")
     manifest_key = manifest_module.manifest_file_key(body.get("manifest_key"))
     manifest_path = manifest_module.resolve_manifest_key(
         settings.import_root, manifest_key
