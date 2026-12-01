@@ -807,6 +807,21 @@ async def _process_entry(
             for segment in result.segments
         ],
     )
+    if not stage:
+        # Readiness verification only (dry run): the document parsed, so the
+        # item is reported as importable, but no Source is created, updated or
+        # linked to a notebook and nothing is staged. What landed earlier in
+        # this attempt is undone: the recovery above may have re-linked a
+        # Source an interrupted run left behind.
+        if report.outcome == CREATED:
+            await _remove_unbound_source(
+                options.corpus, source_id_for(options.corpus, digest), entry.key
+            )
+        await _unlink_source_quietly(report.source_id, options.notebook_ids)
+        report.source_id = None
+        report.outcome = CREATED
+        return _EntryResult(report=report)
+
     if matched_existing and existing is not None:
         report.source_id = existing.id
         if report.outcome != REUSED:
@@ -848,9 +863,6 @@ async def _process_entry(
     )
     report.asset_key = items[0].resolved_key()
     report.extraction_key = items[2].resolved_key()
-    if not stage:
-        # Readiness verification only (dry run). Nothing is staged.
-        return _EntryResult(report=report, items=items)
     batches = _split_batches(items)
     try:
         for offset, batch in enumerate(batches):
@@ -1015,6 +1027,23 @@ async def _recover_unbound_source(
         sha256=content_sha256,
         notebook_ids=[],
     )
+
+
+async def _unlink_source_quietly(
+    source_id: str | None, notebook_ids: Sequence[str]
+) -> None:
+    """Remove this importer's notebook links for a Source, when they exist."""
+    if not source_id:
+        return
+    for notebook_id in notebook_ids:
+        try:
+            await _query(
+                "DELETE reference WHERE in = type::thing('source', $source) "
+                "AND out = type::thing('notebook', $notebook);",
+                {"source": _ident(source_id), "notebook": _ident(notebook_id)},
+            )
+        except Exception as error:  # a dry run never fails on cleanup
+            logger.debug(f"Could not unlink the source of a dry run: {error}")
 
 
 async def _remove_unbound_source(corpus: str, source_id: str, entry_key: str) -> None:

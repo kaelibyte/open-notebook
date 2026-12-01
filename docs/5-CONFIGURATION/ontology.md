@@ -249,15 +249,16 @@ A dry run is more than an inventory pass, but less than a full rehearsal:
 - It parses every matched file with the configured extractor, so a scanned
   page nobody can read or a document without a text layer is reported as a
   failed item with its reason instead of as `matched`.
-- It can reuse a stored extract whose provenance still matches the file. A
-  file imported (or dry-run) before with unchanged bytes is not parsed again,
-  so the dry run does not necessarily exercise the current OCR engine or
-  Office converter. Change the OCR or converter setting and you need bytes the
-  importer has not seen for the dry run to test them.
-- It **does** write a job record and its report, and it writes or updates the
-  managed Source the extract belongs to (that is what makes the reuse above
-  free). It stages no ontology record, creates no binding, asset or segment,
-  and publishes nothing.
+- It can reuse a stored extract its own earlier **import** produced, when the
+  file's bytes are unchanged. A file imported before with identical bytes is
+  not parsed again, so the dry run does not necessarily exercise the current
+  OCR engine or Office converter. Change the OCR or converter setting and you
+  need bytes the importer has not imported for the dry run to test them. A
+  dry run itself never writes an extract, so it does not make a later dry run
+  skip parsing.
+- It **does** persist the import job and its report. It creates, updates and
+  links no Source and stages no ontology record, binding, asset or segment,
+  and it publishes nothing.
 
 The Source holds the page-aware text and its provenance (`processing_info`).
 The generic source-parsing path is not run again for a file the importer

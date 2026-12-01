@@ -411,13 +411,19 @@ def test_dry_run_reports_every_inventory_outcome_and_writes_nothing(surreal, tmp
     assert job["document_count"] == 1
     assert job["reference_count"] == 3
     assert job["report"]["references"] == {"customer": 2, "supplier": 1}
-    # The readable file is parsed, so the Source a later import would reuse
-    # exists; nothing is staged or published for it.
+    # The readable file is parsed, so it is reported as importable, but a dry
+    # run creates no Source, links nothing and stages nothing.
     assert job["report"]["counts"]["created"] == 1
-    assert _count("source") == 3  # the seed's two and the parsed document
+    assert _count("source") == 2  # the seed's two only
     assert _count("ontology_extraction") == 0
     assert _count("ontology_source_binding") == 0
     assert _count("ontology_snapshot") == 0
+    linked = dbsupport.query(
+        "SELECT count() AS count FROM reference WHERE out = type::thing('notebook', $id) "
+        "GROUP ALL;",
+        {"id": seed["notebook_a"].split(":")[1]},
+    )
+    assert int((linked or [{"count": 0}])[0]["count"]) == 1
 
 
 def test_manifest_keys_cannot_leave_the_import_root(surreal, tmp_path):
