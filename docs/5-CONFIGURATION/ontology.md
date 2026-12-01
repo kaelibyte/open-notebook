@@ -514,7 +514,11 @@ still open.
   read goes through the notebook scope, so the matrix sees only what the
   caller's notebooks reach.
 - `GET /api/ontology/applicability/{matrix_id}?corpus=…&notebook_ids=…` returns
-  a recorded matrix while its snapshot is still active and its scope resolves.
+  a recorded matrix while its snapshot is still active, its notebooks are in
+  the request, and every source and asset its evidence cited still resolves in
+  the caller's scope. Unlinking a Source from a notebook is what removes that
+  evidence, and the matrix is then refused rather than served with rows nobody
+  can open.
 - `GET /api/ontology/applicability?corpus=…&notebook_ids=…` lists them.
 
 ### The profile
@@ -555,7 +559,9 @@ assertion never produces a governing row.
 ### Conflicts
 
 Two requirements are compared only when their property, their scope (subject
-and applicability conditions) and their test conditions are the same. A maximum
+and applicability conditions) and their test conditions are the same. Scope
+conditions are compared as a set of identical restrictions, so the result does
+not depend on which side is given first. A maximum
 and a minimum that share a value are one range, not a conflict; two fixed
 values, two disjoint ranges or two different materials are. Conflicts are open
 unless the request passes a reviewed `resolution` naming a revision, so a

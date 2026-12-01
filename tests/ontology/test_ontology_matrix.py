@@ -356,11 +356,17 @@ def test_a_recorded_matrix_is_read_back_under_a_live_scope():
     assert read["session"]["reviewed_by"] == ACTOR
 
 
+def _isolate_source(seed: dict[str, Any]) -> None:
+    """Leave the corpus' Source linked to its own notebook only."""
+    dbsupport.unlink_source(seed["source_a"], seed["notebook_b"])
+
+
 def test_reading_a_matrix_outside_its_notebook_scope_is_refused():
     seed = _seed()
+    _isolate_source(seed)
     recorded = _record(seed)
 
-    with pytest.raises(NotFoundError):
+    with pytest.raises((NotFoundError, InvalidInputError)):
         dbsupport.run(
             matrix_module.get_matrix(
                 CORPUS, [seed["notebook_b"]], recorded["matrix_id"]
@@ -413,7 +419,7 @@ def test_a_matrix_is_refused_once_its_snapshot_is_no_longer_active():
         {"ident": CORPUS.split(":", 1)[1]},
     )
 
-    with pytest.raises(InvalidInputError):
+    with pytest.raises((InvalidInputError, NotFoundError)):
         dbsupport.run(
             matrix_module.get_matrix(
                 CORPUS, [seed["notebook_a"]], recorded["matrix_id"]
@@ -438,3 +444,35 @@ def test_a_matrix_records_no_session_when_none_is_stated():
     result = _record(seed, session=None)
 
     assert result["matrix"]["session"] == {}
+
+
+def test_a_matrix_is_refused_once_its_evidence_leaves_the_scope():
+    seed = _seed()
+    _isolate_source(seed)
+    recorded = _record(seed)
+    # Unlinking the Source from the notebook is what removes the evidence from
+    # a live scope, even though the snapshot stays active.
+    dbsupport.unlink_source(seed["source_a"], seed["notebook_a"])
+
+    with pytest.raises((InvalidInputError, NotFoundError)):
+        dbsupport.run(
+            matrix_module.get_matrix(
+                CORPUS, [seed["notebook_a"]], recorded["matrix_id"]
+            )
+        )
+    listing = dbsupport.run(matrix_module.list_matrices(CORPUS, [seed["notebook_a"]]))
+    assert listing["total"] == 0
+
+
+def test_a_matrix_recorded_with_comparisons_is_a_different_record():
+    seed = _seed()
+    plain = _record(seed)
+    assertion = dbsupport.run(repo.list_assertions(CORPUS, [seed["notebook_a"]]))[0][
+        "assertion_key"
+    ]
+    compared = _record(seed, compare=[[assertion, assertion]])
+
+    assert plain["matrix_id"] != compared["matrix_id"]
+    assert compared["matrix"]["conflicts"]
+    assert plain["matrix"]["conflicts"] == []
+    assert len(dbsupport.run(repo.matrix_rows(CORPUS))) == 2

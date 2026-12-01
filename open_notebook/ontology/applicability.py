@@ -162,6 +162,11 @@ _ABSENCE_KINDS: dict[str, str] = {
     "dash": UNRESOLVED,
 }
 
+#: The prepositions a printed test condition opens with (``at 120 °C``).
+_TEST_CONDITION_PARAMETERS = frozenset(
+    {"at", "for", "under", "during", "within", "after", "with", "in", "of", "rate"}
+)
+
 #: A word that starts like a number this module reads (``150 °C``, ``DN16``).
 _NUMERIC_LIKE = re.compile(r"^[-+\u2212]?[0-9]|^dn\s*[0-9]", re.I)
 #: The units a nominal size is written in (``DN16`` is a size, not a length).
@@ -513,6 +518,7 @@ def conditions_from_claim(
     *,
     locator: Mapping[str, Any] | None = None,
     aliases: frozenset[str] = frozenset(),
+    known: Iterable[str] = (),
 ) -> list[RequirementCondition]:
     """The scope conditions a claim's payload carries, with where each was read.
 
@@ -527,8 +533,15 @@ def conditions_from_claim(
     The scope conditions are therefore the ones a reviewer *stated*:
     ``applies_to`` (a condition the requirement governs under), and
     ``precedence`` (a statement that the source says which requirement wins,
-    which no reviewed decision has settled). A caller that knows a claim's
-    printed condition is a scope condition passes it in ``applies_to``.
+    which no reviewed decision has settled).
+
+    A printed condition whose parameter is **not** one of the part parameters
+    — a model designation, a clause, an application nobody could read — was
+    never a part property, and might be an applicability restriction the parser
+    could not classify. It is kept as an unreadable scope condition, so the
+    row is undetermined rather than silently unrestricted. ``aliases`` names
+    the corpus' own parameter vocabulary, and any parameter the profile states
+    is a part parameter too.
     """
     found: list[RequirementCondition] = []
     if not isinstance(metadata, Mapping):
@@ -542,6 +555,16 @@ def conditions_from_claim(
                 found.append(
                     _condition(entry, origin="stated", aliases=aliases, locator=base)
                 )
+    printed = metadata.get("conditions")
+    if isinstance(printed, list):
+        for entry in printed[:MAX_CONDITIONS]:
+            if not isinstance(entry, Mapping):
+                continue
+            clause = _unclassified_scope_condition(
+                entry, base=base, aliases=aliases, known=known
+            )
+            if clause is not None:
+                found.append(clause)
     precedence = metadata.get("precedence")
     if isinstance(precedence, list):
         for entry in precedence[:MAX_CONDITIONS]:
@@ -558,6 +581,45 @@ def conditions_from_claim(
                 )
             )
     return found
+
+
+def _unclassified_scope_condition(
+    entry: Mapping[str, Any],
+    *,
+    base: Mapping[str, Any] | None,
+    aliases: frozenset[str],
+    known: Iterable[str],
+) -> RequirementCondition | None:
+    """A printed condition whose parameter is not a part parameter, unread.
+
+    A claim's printed conditions qualify its value, so one about a part
+    parameter (``at 120 °C``, ``for DN16``) is a test condition and belongs to
+    the comparison of two requirements, not to this one's scope. A condition
+    the parser could not place on a part parameter says something the claim's
+    rendering kept and this evaluation cannot read: it is kept as an unreadable
+    scope condition, so the row is undetermined rather than silently
+    unrestricted. A parameter the corpus states for the part is a part
+    parameter too.
+    """
+    parameter = parameter_of(
+        entry.get("parameter") or entry.get("name"), aliases=aliases
+    )
+    if not parameter or parameter == "precedence":
+        return None
+    if parameter in CONDITION_PARAMETERS or parameter in set(known or ()):
+        return None
+    if parameter in _TEST_CONDITION_PARAMETERS:
+        # ``at 120 °C``, ``for 1000 h``: a setting the value was read under.
+        return None
+    text = " ".join(str(entry.get("raw") or entry.get("value") or parameter).split())
+    return RequirementCondition(
+        parameter=parameter,
+        operator="unclear",
+        value=Typed(kind=UNRESOLVED, raw=text),
+        raw=text,
+        source="claim",
+        locator=base,
+    )
 
 
 def test_conditions(
@@ -688,7 +750,10 @@ class ApplicabilityProfile:
         typed = self.typed(parameter)
         if typed is None:
             return UNDETERMINED_VALUE
-        if typed.kind in (UNKNOWN, UNRESOLVED):
+        if typed.kind in (UNKNOWN, UNDETERMINED_VALUE, UNRESOLVED):
+            # ``undetermined`` is what the request said: the value is not known,
+            # and it must never read as a value the requirement was checked
+            # against.
             return typed.kind
         return "known"
 
@@ -1506,12 +1571,20 @@ def range_bounds(value: Typed) -> tuple[Typed, Typed] | None:
     high = typed_number(high_text)
     if high is None:
         return None
-    if high.unit is None and low.unit is not None:
-        # ``2 to 10 bar`` writes the unit once; ``0 to 10 DN`` writes two
-        # dimensions, and a bare second number is not told into the first.
+    if high.unit is not None and low.unit is None:
+        # ``0 to 100 °C`` writes the unit once, on the last number.
+        reread = typed_number(f"{low_text} {high.unit}")
+        if reread is not None:
+            low = reread
+    elif high.unit is None and low.unit is not None:
+        # ``2 to 10 bar`` writes it on the first number.
         reread = typed_number(f"{high_text} {low.unit}")
         if reread is not None:
             high = reread
+    if not _comparable(low, high):
+        # The two bounds are in different dimensions or units: the range states
+        # no interval this evaluation can read.
+        return None
     return low, high
 
 
@@ -2212,11 +2285,12 @@ def _evaluate_requirement(
     )
     reasons.extend(edition_reasons)
 
-    # 4. The evidence that supports it.
+    # 4. The evidence that supports it, and the editions its method names.
     evidence_views: list[dict[str, Any]] = []
     for row in evidence:
         evidence_views.append(_evidence_view(row))
-        reasons.extend(_evidence_problems(row))
+        reasons.extend(_evidence_problems(row, invocations))
+    reasons.extend(_method_edition_reasons(payload, uninvoked, invocations))
     if revision is not None and not evidence:
         reasons.append(
             _reason(
@@ -2327,7 +2401,12 @@ def _conditions(
     """
     compared: list[Comparison] = []
     reasons: list[dict[str, Any]] = []
-    for condition in conditions_from_claim(payload, locator=base, aliases=aliases):
+    for condition in conditions_from_claim(
+        payload,
+        locator=base,
+        aliases=aliases,
+        known=profile.values,
+    ):
         parameter = condition.parameter
         if parameter == "precedence":
             reasons.append(
@@ -2667,6 +2746,23 @@ def _edition_reasons(
                     reference_key=entry["reference_key"],
                 )
             )
+        elif (
+            matched_invocation.reason == "edition_not_held"
+            and not matched_invocation.governing
+        ):
+            # The designation was invoked, but no edition of it is held in this
+            # scope: the context the requirement cites was never read.
+            entry["reason"] = "edition_not_held"
+            reasons.append(
+                _reason(
+                    "referenced_edition_missing",
+                    f"the requirement normatively cites {designation}, which "
+                    "this corpus does not hold",
+                    edition=designation,
+                    reference_key=entry["reference_key"],
+                    locator=entry["locator"],
+                )
+            )
         else:
             entry["held"] = [dict(item) for item in matched_invocation.held]
             entry["governing"] = [dict(item) for item in matched_invocation.governing]
@@ -2745,7 +2841,10 @@ def _evidence_view(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _evidence_problems(row: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _evidence_problems(
+    row: Mapping[str, Any],
+    invocations: Sequence[EditionInvocation] = (),
+) -> list[dict[str, Any]]:
     """Why an evidence record cannot support a governing row."""
     problems: list[dict[str, Any]] = []
     evidence_key = str(row.get("evidence_key") or _ident(row) or "")
@@ -2781,7 +2880,61 @@ def _evidence_problems(row: Mapping[str, Any]) -> list[dict[str, Any]]:
                 evidence_key=evidence_key,
             )
         )
+    method_edition = row.get("method_edition")
+    if isinstance(method_edition, str) and method_edition.strip():
+        matched = _matching_invocation(method_edition, invocations)
+        if matched is None or not matched.governing:
+            problems.append(
+                _reason(
+                    "method_edition_not_held",
+                    f"the evidence cites method edition {method_edition!r}, which "
+                    "the profile does not invoke or this corpus does not hold",
+                    evidence_key=evidence_key,
+                    edition=method_edition,
+                )
+            )
     return problems
+
+
+def _method_edition_reasons(
+    payload: Mapping[str, Any],
+    uninvoked: set[str],
+    invocations: Sequence[EditionInvocation],
+) -> list[dict[str, Any]]:
+    """Why a requirement's stated verification-method edition cannot be read.
+
+    A method is only comparable with another when both name the edition the
+    test was run to: a method edition the profile does not invoke, or the
+    corpus does not hold, leaves the row undetermined rather than comparing a
+    test to a method nobody read.
+    """
+    test = payload.get("test")
+    if not isinstance(test, Mapping):
+        return []
+    edition = test.get("edition") or test.get("method_edition")
+    if not isinstance(edition, str) or not edition.strip():
+        return []
+    name = " ".join(edition.split())
+    if normalise_term(name) in uninvoked:
+        return [
+            _reason(
+                "method_edition_not_invoked",
+                f"the requirement's verification method edition {name!r} is "
+                "listed as deliberately not invoked",
+                edition=name,
+            )
+        ]
+    matched = _matching_invocation(name, invocations)
+    if matched is None or not matched.governing:
+        return [
+            _reason(
+                "method_edition_not_held",
+                f"the requirement's verification method edition {name!r} is not "
+                "invoked or not held by this corpus",
+                edition=name,
+            )
+        ]
+    return []
 
 
 def _register(
@@ -2926,6 +3079,8 @@ _UNDETERMINED_CODES: frozenset[str] = frozenset(
         "evidence_missing",
         "evidence_unreadable",
         "method_edition_missing",
+        "method_edition_not_held",
+        "method_edition_not_invoked",
         "not_comparable",
         "conditions_incomplete",
         "locator_missing",

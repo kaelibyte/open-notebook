@@ -315,10 +315,9 @@ async def evaluate_ontology_applicability(body: dict[str, Any]) -> dict:
             status_code=400,
             detail="'operator_id' is server-configured and may not be set by a request",
         )
-    try:
-        profile = applicability_module.parse_profile(profile_body)
-    except InvalidInputError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
+    # A malformed profile raises the domain's InvalidInputError, which the
+    # app's registered handler answers as a 400.
+    profile = applicability_module.parse_profile(profile_body)
     compare = _compare_pairs(body)
     snapshot_id = _optional_text(body, "snapshot_id")
     vocabulary = _vocabulary(body)

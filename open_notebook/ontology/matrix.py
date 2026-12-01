@@ -3,25 +3,29 @@
 The evaluation itself (:mod:`open_notebook.ontology.applicability`) is a pure
 function of the profile and the records of one scope. Recording it makes one
 matrix reproducible: a request names a pinned snapshot, the matrix is
-evaluated against that snapshot's exact records, and the row is
-content-addressed by the profile, the snapshot and the notebook scope.
-Replaying the same evaluation writes the same row, and a different snapshot or
-profile writes a different one, so a reviewer opens the matrix an engineer
-evaluated and reads the same outcomes.
+evaluated against that snapshot's exact records, and the record's identity
+covers everything that changes the result, so replaying one evaluation keeps
+one record and any change writes a new one.
 
-A matrix is stored in the ``ontology_gap_status`` decision table, whose
-``snapshot``-less keys it already permits, with the matrix document as its
-``details`` text. Keeping it beside the review history means one append-only
-audit surface and no schema change: the row records which evaluation it is,
-the profile, the scope and the outcomes.
+The identity is the **result**, not the request. Two calls that state the same
+profile, snapshot and notebooks but compare different pairs, use different
+vocabulary or pass a different resolution produce different matrices: hashing
+only the request would let the second call answer with the first call's
+document, which no longer says what was asked.
+
+A matrix is its own append-only record (migration 32), under
+``ontology_applicability_matrix``. It is read back as the corpus' *active*
+snapshot's matrix for the caller's notebook scope, and while every source and
+asset its evidence cited still resolves in that scope: unlinking a source from
+a notebook removes the evidence, and a matrix whose citations no longer
+resolve is refused rather than served with rows nobody can open.
 
 * :func:`pin_snapshot` resolves the snapshot a request evaluates, and refuses
   one that is not in force: a matrix that governs a part is a statement about
   what is in force.
 * :func:`evaluate_and_record` evaluates, compares the pairs a request names,
-  and appends the row.
-* :func:`get_matrix` and :func:`list_matrices` read it back under a live
-  notebook scope.
+  and appends the record.
+* :func:`get_matrix` and :func:`list_matrices` read it back.
 
 Every read starts from :func:`repository.resolve_scope`, like every other
 ontology read, so a matrix never names evidence from a notebook the caller did
@@ -41,10 +45,6 @@ from open_notebook.ontology.models import canonical_json, make_key, sha256_text
 
 #: The format of a stored matrix document.
 MATRIX_FORMAT = "racn-applicability-matrix/1"
-#: The row prefix that tells a matrix row from a gap-status row.
-MATRIX_PREFIX = "matrix"
-#: The ``gap_kind`` a matrix row records.
-MATRIX_GAP_KIND = "applicability_matrix"
 
 MAX_SESSION_TEXT = 200
 MAX_NOTE = 4000
@@ -92,7 +92,7 @@ async def pin_snapshot(corpus_id: str, snapshot_id: str | None) -> dict[str, Any
 
 
 # --------------------------------------------------------------------------
-# The stored row
+# The stored record
 
 
 def session_view(session: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -138,15 +138,21 @@ def matrix_key(
     snapshot_id: str,
     profile_sha256: str,
     scope_sha256: str,
+    result_sha256: str,
 ) -> str:
-    """A matrix's content-addressed identifier."""
+    """A matrix's content-addressed identifier.
+
+    Every part that changes what the matrix says is in the key: the profile,
+    the snapshot, the notebook scope and the comparison results. A replay of
+    the same evaluation reproduces the key; anything else writes a new record.
+    """
     return make_key(
-        "ontology_matrix",
+        "ontology_applicability_matrix",
         corpus_id,
-        MATRIX_PREFIX,
         snapshot_id,
         profile_sha256,
         scope_sha256,
+        result_sha256,
     )
 
 
@@ -159,18 +165,34 @@ def build_matrix(
     scope: Sequence[str],
     session: Mapping[str, Any] | None = None,
     conflicts: Sequence[Mapping[str, Any]] = (),
+    binding_generation: int = 0,
 ) -> dict[str, Any]:
-    """The matrix document, and the decision row that carries it."""
+    """The matrix document, and the record that carries it.
+
+    The document is immutable once written: it is the evaluation, its inputs
+    and its outcomes. Its key covers the outcomes and the comparisons, so two
+    evaluations that differ in any result are two records.
+    """
     scope_sha256 = sha256_text(canonical_json(sorted(scope)))
     snapshot_id = str(snapshot.get("key") or snapshot.get("id") or "")
     profile_sha256 = profile.sha256()
+    stated = session_view(session)
+    evaluated = {
+        "outcome_counts": rows["outcome_counts"],
+        "rows": rows["rows"],
+        "evidence_registry": rows["evidence_registry"],
+        "editions": rows["editions"],
+        "gaps": rows["gaps"],
+        "conflicts": [dict(item) for item in conflicts],
+    }
+    result_sha256 = sha256_text(canonical_json(evaluated))
     key = matrix_key(
         corpus_id=corpus_id,
         snapshot_id=snapshot_id,
         profile_sha256=profile_sha256,
         scope_sha256=scope_sha256,
+        result_sha256=result_sha256,
     )
-    stated = session_view(session)
     document: dict[str, Any] = {
         "format": MATRIX_FORMAT,
         "matrix_id": key,
@@ -181,45 +203,26 @@ def build_matrix(
         "scope_sha256": scope_sha256,
         "profile": profile.as_dict(),
         "profile_sha256": profile_sha256,
+        "result_sha256": result_sha256,
         "session": stated,
-        "outcome_counts": rows["outcome_counts"],
-        "rows": rows["rows"],
-        "evidence_registry": rows["evidence_registry"],
-        "editions": rows["editions"],
-        "gaps": rows["gaps"],
-        "conflicts": [dict(item) for item in conflicts],
+        **evaluated,
     }
-    status_key = make_key(
-        "ontology_gap_status",
-        corpus_id,
-        "matrix",
-        snapshot_id,
-        profile_sha256,
-        scope_sha256,
-    )
     record: dict[str, Any] = {
-        "corpus": corpus_id,
-        "status_key": status_key,
-        "status": "recorded",
-        "actor": stated.get("reviewed_by") or "unrecorded",
-        "disposition": "introduced",
-        "reason": stated.get("note") or f"applicability matrix {ident(key)}",
-        "gap_kind": MATRIX_GAP_KIND,
-        "gap_ref": key,
-        "matrix_id": key,
-        "snapshot_key": snapshot_id,
-        "details": canonical_json(document),
-    }
-    return {
         "key": key,
-        "status_key": status_key,
-        "document": document,
-        "record": record,
+        "matrix_id": key,
+        "corpus": corpus_id,
+        "snapshot": snapshot_id,
+        "snapshot_key": snapshot_id,
+        "profile_sha256": profile_sha256,
+        "scope_sha256": scope_sha256,
+        "notebook_keys": sorted(scope),
+        "binding_generation": int(binding_generation),
+        "actor": stated.get("reviewed_by") or "unrecorded",
+        "session": stated,
+        "document": canonical_json(document),
+        "outcome_counts": rows["outcome_counts"],
     }
-
-
-def ident(key: str) -> str:
-    return str(key).partition(":")[2] or str(key)
+    return {"key": key, "document": document, "record": record}
 
 
 async def evaluate_and_record(
@@ -240,32 +243,25 @@ async def evaluate_and_record(
     sees exactly the records the caller's notebooks reach. ``compare`` names
     pairs of assertions or revisions from the pinned snapshot to compare for
     conflicts; the pairs are compared whether or not the requirements are in
-    the matrix.
+    the matrix, and the comparisons are part of the record's identity.
     """
     scope = await repository.resolve_scope(corpus_id, notebook_ids)
     snapshot = await pin_snapshot(scope.corpus_id, snapshot_id)
     snapshot_key = str(snapshot.get("key") or snapshot.get("id"))
     items = await repository.read_snapshot_items(snapshot_key, scope.notebooks)
-    assertions = items.get("ontology_assertion", [])
-    revisions = items.get("ontology_assertion_revision", [])
-    evidence = items.get("ontology_evidence", [])
-    references = items.get("ontology_reference", [])
-    editions = await repository._rows_in_scope("ontology_edition", scope)
-    gaps = await repository.list_gaps(scope.corpus_id, scope.notebooks)
-
     rows = applicability_module.evaluate_applicability(
         profile=profile,
-        assertions=assertions,
-        revisions=revisions,
-        evidence=evidence,
-        references=references,
-        held_editions=editions,
-        gaps=gaps,
+        assertions=items.get("ontology_assertion", []),
+        revisions=items.get("ontology_assertion_revision", []),
+        evidence=items.get("ontology_evidence", []),
+        references=items.get("ontology_reference", []),
+        held_editions=await repository._rows_in_scope("ontology_edition", scope),
+        gaps=await repository.list_gaps(scope.corpus_id, scope.notebooks),
     )
     conflicts = _compare(
         compare,
-        assertions=assertions,
-        revisions=revisions,
+        assertions=items.get("ontology_assertion", []),
+        revisions=items.get("ontology_assertion_revision", []),
         vocabulary=vocabulary,
         subject_equivalents=subject_equivalents,
         resolution=resolution,
@@ -278,16 +274,16 @@ async def evaluate_and_record(
         scope=scope.notebooks,
         session=session,
         conflicts=conflicts,
+        binding_generation=scope.binding_generation,
     )
-    await repository.append_decision(
-        "ontology_gap_status", built["record"], built["status_key"]
-    )
+    await repository.append_matrix(scope.corpus_id, snapshot_key, built["record"])
     return {
         "matrix_id": built["key"],
         "corpus_id": scope.corpus_id,
         "snapshot_id": built["document"]["snapshot_id"],
         "profile_sha256": built["document"]["profile_sha256"],
         "scope_sha256": built["document"]["scope_sha256"],
+        "result_sha256": built["document"]["result_sha256"],
         "matrix": built["document"],
     }
 
@@ -374,22 +370,59 @@ def _document(value: Any) -> dict[str, Any]:
     return {}
 
 
-def _matrix_row_view(row: Mapping[str, Any]) -> dict[str, Any]:
-    document = _document(row.get("details"))
+def _notebook_keys(row: Mapping[str, Any]) -> list[str]:
+    keys = row.get("notebook_keys")
+    if isinstance(keys, list) and keys:
+        return sorted(str(item) for item in keys)
+    document = _document(row.get("document"))
+    return sorted(str(item) for item in document.get("scope") or [])
+
+
+def _summary(row: Mapping[str, Any]) -> dict[str, Any]:
+    document = _document(row.get("document"))
     return {
         "matrix_id": document.get("matrix_id") or row.get("matrix_id"),
-        "snapshot_id": document.get("snapshot_id"),
-        "profile_sha256": document.get("profile_sha256"),
+        "snapshot_id": document.get("snapshot_id") or row.get("snapshot_key"),
+        "profile_sha256": document.get("profile_sha256") or row.get("profile_sha256"),
         "profile": document.get("profile"),
         "session": document.get("session") or {},
         "outcome_counts": document.get("outcome_counts"),
-        "recorded_at": _text(row.get("created")) or None,
+        "recorded_at": str(row.get("created") or "") or None,
         "actor": row.get("actor"),
     }
 
 
-def _text(value: Any) -> str:
-    return str(value) if value is not None else ""
+async def _visible(document: Mapping[str, Any], scope: Any) -> bool:
+    """Whether a matrix may be served to the caller's scope.
+
+    It may while its snapshot is still the corpus' active one, every notebook
+    it was evaluated in is in the caller's scope, and every source and asset
+    its evidence cited still resolves in the live scope. Unlinking a source
+    from a notebook removes it from ``scope.sources``, and the matrix's rows
+    would then name evidence nobody can open.
+    """
+    if not set(str(item) for item in document.get("scope") or []).issubset(
+        set(scope.notebooks)
+    ):
+        return False
+    corpus = await repository.get_corpus(scope.corpus_id)
+    if str(corpus.get("active_snapshot_id") or "") != str(document.get("snapshot_id")):
+        return False
+    live_sources = set(scope.sources)
+    live_assets = set(scope.assets)
+    for entry in document.get("evidence_registry") or []:
+        if not isinstance(entry, Mapping):
+            continue
+        for view in entry.get("evidence") or []:
+            if not isinstance(view, Mapping):
+                continue
+            source = view.get("source")
+            asset = view.get("asset")
+            if source and str(source) not in live_sources:
+                return False
+            if asset and str(asset) not in live_assets:
+                return False
+    return True
 
 
 async def list_matrices(
@@ -399,16 +432,22 @@ async def list_matrices(
     snapshot_id: str | None = None,
     limit: int = 20,
 ) -> dict[str, Any]:
-    """A corpus' recorded matrices, newest first, as summaries."""
+    """A corpus' recorded matrices the caller's scope may read, newest first."""
     if not 1 <= limit <= MAX_LISTED:
         raise InvalidInputError(f"'limit' must be between 1 and {MAX_LISTED}")
     scope = await repository.resolve_scope(corpus_id, notebook_ids)
-    rows = await repository.matrix_rows(scope.corpus_id)
-    matrices = [
-        _matrix_row_view(row)
-        for row in rows
-        if not snapshot_id or str(row.get("snapshot_key")) == snapshot_id
-    ]
+    matrices: list[dict[str, Any]] = []
+    for row in await repository.matrix_rows(scope.corpus_id):
+        document = _document(row.get("document"))
+        if (
+            snapshot_id
+            and str(document.get("snapshot_id") or row.get("snapshot_key"))
+            != snapshot_id
+        ):
+            continue
+        if not await _visible(document, scope):
+            continue
+        matrices.append(_summary(row))
     matrices.sort(
         key=lambda item: (
             str(item.get("recorded_at") or ""),
@@ -427,45 +466,27 @@ async def list_matrices(
 async def get_matrix(
     corpus_id: str, notebook_ids: Sequence[str] | None, matrix_id: str
 ) -> dict[str, Any]:
-    """One stored matrix, under a live scope and while its snapshot is active.
-
-    A matrix is served while its snapshot is still the corpus' active one and
-    its notebook scope is still what the caller names: a row that no longer
-    resolves names evidence the caller can no longer reach, so it is refused
-    rather than served with an empty locator.
-    """
+    """One recorded matrix, under a live scope and while its snapshot is active."""
     scope = await repository.resolve_scope(corpus_id, notebook_ids)
     for row in await repository.matrix_rows(scope.corpus_id):
-        document = _document(row.get("details"))
+        document = _document(row.get("document"))
         if (
             str(document.get("matrix_id")) != matrix_id
             and str(row.get("matrix_id")) != matrix_id
         ):
             continue
-        await _require_visible(document, scope)
+        if not await _visible(document, scope):
+            raise InvalidInputError(
+                "the matrix is no longer readable in this scope: its snapshot is "
+                "not active, its notebooks are outside the request, or evidence "
+                "it cited is no longer reachable"
+            )
         return {"matrix_id": matrix_id, **document}
     raise NotFoundError(f"applicability matrix {matrix_id} not found")
 
 
-async def _require_visible(document: Mapping[str, Any], scope: Any) -> None:
-    """Refuse a matrix whose snapshot scope no longer resolves."""
-    stored = set(str(item) for item in document.get("scope") or [])
-    if stored and not stored.issubset(set(scope.notebooks)):
-        raise NotFoundError(
-            "the matrix was evaluated against a notebook scope the request does "
-            "not cover"
-        )
-    corpus = await repository.get_corpus(scope.corpus_id)
-    if str(corpus.get("active_snapshot_id") or "") != str(document.get("snapshot_id")):
-        raise InvalidInputError(
-            "the matrix's snapshot is no longer the corpus' active snapshot; "
-            "its evidence may have been superseded"
-        )
-
-
 __all__ = (
     "MATRIX_FORMAT",
-    "MATRIX_GAP_KIND",
     "build_matrix",
     "evaluate_and_record",
     "get_matrix",

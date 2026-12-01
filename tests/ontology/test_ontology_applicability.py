@@ -276,6 +276,41 @@ def test_a_footnote_condition_that_holds_applies():
     assert row["conditions"][0]["state"] == "satisfied"
 
 
+def test_a_printed_condition_on_a_part_parameter_is_a_test_condition():
+    # The parser recorded "at 120 °C for 1000 h": what the value was tested
+    # under, never the part the requirement governs.
+    requirement = _requirement(
+        conditions=[fx.condition("temperature", "eq", "120 °C", raw="at 120 °C")]
+    )
+
+    row = _one(DRAWING, requirement, editions=[HELD_EDITION])
+
+    assert row["outcome"] == app.APPLIES
+    assert row["conditions"] == []
+
+
+def test_a_printed_condition_the_parser_could_not_place_is_undetermined():
+    # "when the heater is absent" names no part parameter this evaluation
+    # knows: it may be the restriction that decides the requirement, so the
+    # row is not allowed to read as unrestricted.
+    requirement = _requirement(
+        conditions=[
+            fx.condition(
+                "unknown",
+                "unclear",
+                "the heater is absent",
+                raw="when the heater is absent",
+                resolved=False,
+            )
+        ]
+    )
+
+    row = _one(DRAWING, requirement, editions=[HELD_EDITION])
+
+    assert row["outcome"] == app.UNDETERMINED
+    assert "unresolved_condition_parameter" in _codes(row)
+
+
 def test_a_second_dimension_a_footnote_conditions_on_is_compared_under_its_field():
     # ``16`` in the drawing is a nominal size, so a condition on an outer
     # diameter is not checked against it.

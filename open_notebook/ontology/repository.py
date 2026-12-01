@@ -588,7 +588,15 @@ async def _read_one(table: str, identifier: str) -> dict[str, Any] | None:
 
 
 #: Fields that read back the whole row for tables whose records are small.
-_ALL_FIELDS: dict[str, str] = {}
+_ALL_FIELDS: dict[str, str] = {
+    # A matrix row is small enough to read whole, and the listing needs its
+    # fields in one read.
+    "ontology_applicability_matrix": (
+        "corpus, matrix_id, snapshot, snapshot_key, profile_sha256, "
+        "scope_sha256, notebook_keys, binding_generation, actor, session, "
+        "document, outcome_counts"
+    ),
+}
 
 
 async def _read_bindings() -> list[dict[str, Any]]:
@@ -2018,6 +2026,7 @@ __all__ = [
     "list_references",
     "list_review_events",
     "list_segments",
+    "append_matrix",
     "list_spec_parts",
     "matrix_rows",
     "parse_corpus_id",
@@ -2047,12 +2056,17 @@ APPEND_ONLY_TABLES = frozenset(
         "ontology_verification_bundle",
         "ontology_gap_status",
         "ontology_review_event",
+        "ontology_applicability_matrix",
     }
 )
 
 #: Fields a decision row may store as JSON: SCHEMAFULL types them as objects,
 #: so a list is stored as its canonical JSON text and read back here.
-_JSON_TEXT_FIELDS = frozenset({"evidence", "binding", "findings", "digests", "details"})
+#: A review bundle's ``document`` is text: it holds the whole verifier report,
+#: which a SCHEMAFULL ``object`` field cannot hold, so it is never decoded here.
+_JSON_TEXT_FIELDS = frozenset(
+    {"evidence", "binding", "findings", "digests", "details", "session"}
+)
 
 
 def _decision_record(table: str, record: Mapping[str, Any]) -> dict[str, Any]:
@@ -2146,30 +2160,82 @@ async def decision_rows(table: str, record_ids: Iterable[str]) -> list[dict[str,
     return rows
 
 
+async def append_matrix(
+    corpus_id: str, snapshot_id: str, record: Mapping[str, Any]
+) -> None:
+    """Insert one recorded applicability matrix, or confirm the same one exists.
+
+    The write is a create that fails on an existing key, so a replay of the
+    same evaluation leaves the first record exactly as it was instead of
+    rewriting it.
+    """
+    parsed_corpus = parse_corpus_id(corpus_id)
+    key = validate_record_id(str(record.get("key") or ""), label="matrix key")
+    if key.partition(":")[0] != "ontology_applicability_matrix":
+        raise InvalidInputError(
+            "a matrix is recorded under ontology_applicability_matrix"
+        )
+    scope = list(record.get("notebook_keys") or [])
+    if not scope:
+        raise InvalidInputError("a matrix names the notebooks it was evaluated in")
+    columns = {
+        "matrix_id": _literal(key),
+        "corpus": _literal_id(parsed_corpus),
+        "snapshot": _literal_id(parse_snapshot_id(snapshot_id)),
+        "snapshot_key": _literal(snapshot_id),
+        "profile_sha256": _literal(str(record["profile_sha256"])),
+        "scope_sha256": _literal(str(record["scope_sha256"])),
+        "scope": "[" + ", ".join(_literal_id(_as_id(item)) for item in scope) + "]",
+        "notebook_keys": _literal([_as_id(item) for item in scope]),
+        "binding_generation": _literal(int(record.get("binding_generation") or 0)),
+        "actor": _literal(str(record.get("actor") or "unrecorded")),
+        "session": _literal(record.get("session") or {}),
+        "document": _literal(str(record["document"])),
+        "outcome_counts": _literal(record.get("outcome_counts") or {}),
+    }
+    # ``=`` rather than ``:``: this parser reads ``field: "a:b"`` as an
+    # assignment operator followed by another colon and rejects it, and a
+    # matrix's id is itself ``table:id``.
+    assignments = ", ".join(
+        f"{_field_name(name)} = {value}" for name, value in columns.items()
+    )
+    try:
+        await _execute(
+            f"CREATE {_literal_id(key)} SET {assignments};",
+        )
+        return
+    except (DatabaseOperationError, RuntimeError) as error:
+        existing = await _read_one(
+            "ontology_applicability_matrix",
+            _ident(key),
+        )
+        if existing is not None:
+            return
+        raise DatabaseOperationError(f"Could not record {key}: {error}") from error
+
+
 async def matrix_rows(corpus_id: str) -> list[dict[str, Any]]:
     """The applicability matrices recorded for one corpus, newest first.
 
-    A matrix lives in the append-only decision table beside the gap
-    placements; ``gap_kind`` tells the two apart and the corpus filter keeps
-    one corpus' matrices out of another's listing. Rows are read one at a time
-    and filtered here for the same reason the decision history is: a
+    A matrix is its own append-only record (migration 32); the rows are read
+    one at a time for the same reason the decision history is, because a
     multi-row projection collapses on this build.
     """
     parsed = parse_corpus_id(corpus_id)
     field = (
-        "corpus, matrix_id, gap_ref, gap_kind, snapshot_key, actor, details, created"
+        "corpus, matrix_id, snapshot, snapshot_key, profile_sha256, "
+        "scope_sha256, notebook_keys, binding_generation, actor, session, "
+        "document, outcome_counts, created"
     )
     rows: list[dict[str, Any]] = []
-    for record_id in await _read_ids("ontology_gap_status"):
+    for record_id in await _read_ids("ontology_applicability_matrix"):
         row = await _first(
             f"SELECT {field} FROM ONLY type::thing($table, $ident);",
-            {"table": "ontology_gap_status", "ident": _ident(record_id)},
+            {"table": "ontology_applicability_matrix", "ident": _ident(record_id)},
         )
         if row is None:
             continue
         if row.get("corpus") is not None and _as_id(row["corpus"]) != parsed:
-            continue
-        if str(row.get("gap_kind") or "") != "applicability_matrix":
             continue
         row.setdefault("id", record_id)
         rows.append(decode_decision(row))

@@ -643,16 +643,20 @@ def test_applicability_rejects_a_scope_that_names_no_notebook(monkeypatch):
     evaluate.assert_not_awaited()
 
 
-def test_applicability_rejects_a_malformed_profile(monkeypatch):
+def test_applicability_raises_the_typed_error_for_a_malformed_profile(monkeypatch):
+    # The router does not convert the domain error: the app's registered
+    # InvalidInputError handler answers it, and this bare app has none.
     client, _ = _build_app(monkeypatch)
 
-    response = client.post(
-        "/api/ontology/applicability",
-        headers={"Authorization": f"Bearer {APP_PASSWORD}"},
-        json={**APPLICABILITY_BODY, "profile": {"application": {"material": "EPDM"}}},
-    )
-
-    assert response.status_code == 400
+    with pytest.raises(InvalidInputError):
+        client.post(
+            "/api/ontology/applicability",
+            headers={"Authorization": f"Bearer {APP_PASSWORD}"},
+            json={
+                **APPLICABILITY_BODY,
+                "profile": {"application": {"material": "EPDM"}},
+            },
+        )
 
 
 def test_applicability_rejects_a_comparison_that_names_one_record(monkeypatch):

@@ -56,7 +56,6 @@ from open_notebook.ontology.applicability import (
     RequirementCondition,
     Typed,
     _condition,
-    compare_condition,
     conditions_from_claim,
     normalise_kind,
     normalise_term,
@@ -356,10 +355,30 @@ def _conditions(side: AssertionSide) -> list[RequirementCondition]:
 
 
 def _scope_conditions(side: AssertionSide) -> list[RequirementCondition]:
-    return [
+    """The conditions a requirement states for its scope.
+
+    A claim's printed conditions qualify its value, so they are test
+    conditions and are compared as such. The scope of a requirement is
+    therefore what a reviewer stated in ``applies_to``, plus any printed
+    condition the evaluation could not read (an unclassified parameter, an
+    unreadable phrase), which may be the restriction that decides it.
+    """
+    stated = conditions_from_claim(side.payload)
+    unread = [
         item
-        for item in _conditions(side)
-        if item.parameter in CONDITION_PARAMETERS and item.parameter != "test_method"
+        for item in conditions_from_claim(side.payload)
+        if item.parameter not in CONDITION_PARAMETERS
+    ]
+    return [
+        *stated,
+        *(
+            RequirementCondition(
+                parameter=item.parameter,
+                operator=item.operator,
+                value=item.value,
+            )
+            for item in unread
+        ),
     ]
 
 
@@ -437,17 +456,79 @@ def _edition(side: AssertionSide) -> str | None:
 def _condition_value_matches(
     left: RequirementCondition, right: RequirementCondition
 ) -> bool | None:
-    """True, False or ``None`` (the two were not compared)."""
+    """Whether two conditions on one parameter are the same restriction.
+
+    It is ``None`` when the two were not compared (units or terms this
+    evaluation cannot relate), and otherwise whether they state one scope.
+    Numeric restrictions are compared symmetrically: both must accept the very
+    same values, so ``at most 40 °C`` and ``at most 50 °C`` are different
+    scopes whichever order they are given in.
+    """
     if left.value.kind != "number" or right.value.kind != "number":
         return normalise_term(left.value.raw) == normalise_term(right.value.raw)
     if not _units_compare(left.value, right.value):
         return None
-    comparison = compare_condition(right, left.value)
-    if comparison.state == "satisfied":
-        return True
-    if comparison.state == "false":
+    if _bound_kind(left.operator) != _bound_kind(right.operator):
         return False
+    left_interval = _stated_interval(left)
+    right_interval = _stated_interval(right)
+    if left_interval is None or right_interval is None:
+        return normalise_term(left.value.raw) == normalise_term(right.value.raw)
+    return _same_restriction(left_interval, right_interval)
+
+
+#: The side of the value a condition accepts: a maximum, a minimum or a fixed
+#: value. Two conditions on one parameter are the same restriction only when
+#: they accept it from the same side and with the same limits.
+def _bound_kind(operator: str) -> str:
+    if operator == "max":
+        return "max"
+    if operator == "min":
+        return "min"
+    if operator in ("eq", "target"):
+        return "fixed"
+    return operator
+
+
+def _stated_interval(
+    condition: RequirementCondition,
+) -> tuple[float | None, float | None] | None:
+    """The interval a numeric condition accepts, in its dimension's unit.
+
+    A bound accepts every value on one side of it and a fixed value accepts
+    only itself; two bounds are equal only when they accept the same values
+    from the same side, which is what the operator check beside this one says.
+    """
+    typed = condition.value
+    if typed.number is None:
+        return None
+    if typed.dimension is None and typed.unit is None:
+        return None
+    value = typed.normalized if typed.dimension else typed.number
+    if value is None:
+        return None
+    if condition.operator == "max":
+        return None, value
+    if condition.operator == "min":
+        return value, None
+    if condition.operator in ("eq", "target"):
+        return value, value
     return None
+
+
+def _same_restriction(
+    left: tuple[float | None, float | None],
+    right: tuple[float | None, float | None],
+) -> bool:
+    """Two condition intervals accept the same values."""
+    for first, second in zip(left, right):
+        if first is None and second is None:
+            continue
+        if first is None or second is None:
+            return False
+        if abs(first - second) > 1e-6 * max(1.0, abs(first), abs(second)):
+            return False
+    return True
 
 
 def _conditions_compatible(
