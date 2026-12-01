@@ -247,6 +247,16 @@ class StagedItem:
 def _require(item: StagedItem) -> None:
     if "corpus" not in item.record:
         raise InvalidInputError(f"{item.table} requires corpus")
+    if item.table == "ontology_reference":
+        # A reference is not an assertion, so the one-field projection a
+        # scoped read uses on assertions does not address it; without a
+        # record key nothing identifies the reference and a batch of them
+        # would look like one record staged twice.
+        if not item.key and not item.record.get(item.key_field):
+            raise InvalidInputError(
+                "ontology_reference requires reference_key (from assertion, "
+                "target, relation and locator)"
+            )
 
 
 def _check_sha256_field(item: StagedItem, name: str) -> None:

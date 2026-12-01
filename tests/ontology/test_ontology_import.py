@@ -307,8 +307,8 @@ def test_a_failed_document_leaves_no_source_behind(surreal, tmp_path):
     manifest = _manifest([{"key": "doomed.txt"}])
     original = importer._split_batches
 
-    def reject(items):
-        batches = original(items)
+    def reject(items, normalized=()):
+        batches = original(items, normalized)
         # A record the schema refuses, as a malformed extraction would be.
         batches[0].append(StagedItem("ontology_gap", {"corpus": CORPUS}))
         return batches
