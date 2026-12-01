@@ -31,6 +31,11 @@ Two constraints, both verified rather than assumed:
 - **MinerU only** — loses marker's local-first behavior and sends every confidential PDF to a third party.
 - **Keep `auto`/`simple`** — the status quo; loses the structured output that motivated the change.
 
+## Related: ontology imports do not use this chain
+
+An ontology import (#19) needs locators this chain cannot give it: marker and MinerU return one markdown document, with no page number, clause label, table row or bounding box. `open_notebook/ontology/extraction/` therefore reads PDFs directly with `pdfplumber` (which marker and content-core both build on) and keeps those locators, per
+[ADR-0XX-ontology-local-only-mode.md](ADR-0XX-ontology-local-only-mode.md)'s local-only policy. The general source-processing path keeps marker → MinerU → content-core unchanged.
+
 ## Consequences
 
 - PDF quality improves materially, but **the image is larger** (marker's models are ~1 GB, downloaded on first use, not baked in) and the first PDF on a fresh volume is slow. `XDG_CACHE_HOME` must point at the data volume — marker ignores `HF_HOME`, so without it the models are re-downloaded on every container recreate.

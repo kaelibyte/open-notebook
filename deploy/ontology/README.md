@@ -26,6 +26,13 @@ exact `-f deploy/ontology/docker-compose.yml` path; do not add another `-f`.
   parser, and verifier settings use the `OPEN_NOTEBOOK_ONTOLOGY_*` names from
   issue #17. The verifier gets fresh writable scratch below `/app/data`; its
   executable remains read-only and storage mode is `memory`.
+- The import root (`ONTOLOGY_IMPORT_ROOT_HOST_PATH`, mounted read-only at
+  `/app/import-root`) holds the JSON manifest and the files it names. Put the
+  collection there and keep it read-only: imports read it and write nothing
+  back. Scanned PDFs need an OCR engine configured with
+  `OPEN_NOTEBOOK_ONTOLOGY_OCR_ENGINE` (this image ships neither Vision nor
+  Tesseract, so add one to the image or import text-layer PDFs with `none`),
+  and legacy DOC/RTF needs `OPEN_NOTEBOOK_ONTOLOGY_OFFICE_CONVERTER`.
 
 An internal network blocks outbound routing, not connections between services
 on that network. The application allowlist must still reject an unapproved
@@ -145,7 +152,8 @@ again; do not remove `notebook-data` or `surreal-data` during an upgrade.
 `notebook-data` is shared by API and worker for uploads, SQLite checkpoints,
 podcast files, and verifier scratch. `surreal-data` holds RocksDB. Back up both
 named volumes together with the encryption key, and keep the key separate from
-the backup.
+the backup. The import root is a host directory outside both volumes: back it
+up too, because an imported Source's text and locators were read from it.
 
 From the repository root:
 

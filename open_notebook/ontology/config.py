@@ -1,5 +1,6 @@
 import os
 import re
+import shutil
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -9,6 +10,11 @@ from urllib.parse import urlsplit
 from open_notebook.utils.encryption import get_secret_from_env
 
 EndpointRole = Literal["model", "embedding", "parser"]
+
+#: Accepted values of ``OPEN_NOTEBOOK_ONTOLOGY_OCR_ENGINE``. ``auto`` prefers
+#: whatever local engine this machine actually has: Apple's Vision framework on
+#: macOS, then a local Tesseract binary.
+OCR_ENGINES: frozenset[str] = frozenset({"auto", "none", "vision", "tesseract"})
 
 _TRUE_VALUES = {"1", "true", "yes", "on"}
 _FALSE_VALUES = {"", "0", "false", "no", "off"}
@@ -95,6 +101,17 @@ class OntologySettings:
     verifier_sha256: str | None = None
     verifier_version: str | None = None
     verifier_scratch_root: Path = Path("./data/ontology/verifier-runs")
+    #: Absolute, already-resolved directory every manifest key is confined to.
+    import_root: Path | None = None
+    #: Office conversion command; ``None`` means no local converter is approved.
+    office_converter: str | None = None
+    office_converter_args: tuple[str, ...] = ()
+    office_converter_timeout_seconds: int = 120
+    #: OCR engine for PDF pages without a usable text layer.
+    ocr_engine: str = "auto"
+    ocr_languages: str | None = None
+    ocr_min_chars_per_page: int = 32
+    ocr_dpi: int = 200
     config_errors: tuple[str, ...] = ()
 
     @property
@@ -173,6 +190,77 @@ def _parse_endpoints(
     return tuple(endpoints)
 
 
+def _parse_import_root(errors: list[str]) -> Path | None:
+    """Resolve the import root once, at configuration time.
+
+    Manifest keys are resolved against this exact path, never against a path
+    supplied in a request, and containment is decided on the resolved form so a
+    symlink inside the root cannot reach outside it.
+    """
+    raw = os.getenv("OPEN_NOTEBOOK_ONTOLOGY_IMPORT_ROOT", "").strip()
+    if not raw:
+        return None
+    candidate = Path(raw).expanduser()
+    if not candidate.is_absolute():
+        errors.append("import_root")
+        return None
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError:
+        errors.append("import_root")
+        return None
+    if not resolved.is_dir():
+        errors.append("import_root")
+        return None
+    return resolved
+
+
+def _parse_ocr_engine(errors: list[str]) -> str:
+    value = os.getenv("OPEN_NOTEBOOK_ONTOLOGY_OCR_ENGINE", "auto").strip().lower()
+    if value not in OCR_ENGINES:
+        errors.append("ocr_engine")
+        return "auto"
+    return value
+
+
+def _parse_positive_int(variable: str, check_id: str, errors: list[str]) -> int | None:
+    raw = os.getenv(variable, "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        errors.append(check_id)
+        return None
+    if value <= 0:
+        errors.append(check_id)
+        return None
+    return value
+
+
+def _parse_office(errors: list[str]) -> tuple[str | None, tuple[str, ...], int]:
+    raw = os.getenv("OPEN_NOTEBOOK_ONTOLOGY_OFFICE_CONVERTER", "").strip()
+    if not raw:
+        return None, (), 0
+    resolved = shutil.which(raw) if os.sep not in raw else raw
+    if not resolved or not os.access(resolved, os.X_OK) or not os.path.isabs(resolved):
+        errors.append("office_converter")
+        return None, (), 0
+    args = tuple(
+        item
+        for item in os.getenv("OPEN_NOTEBOOK_ONTOLOGY_OFFICE_CONVERTER_ARGS", "").split(
+            " "
+        )
+        if item
+    )
+    timeout = _parse_positive_int(
+        "OPEN_NOTEBOOK_ONTOLOGY_OFFICE_CONVERTER_TIMEOUT_SECONDS",
+        "office_converter_timeout",
+        errors,
+    )
+    return resolved, args, timeout or 120
+
+
 @lru_cache(maxsize=1)
 def get_ontology_settings() -> OntologySettings:
     errors: list[str] = []
@@ -198,6 +286,12 @@ def get_ontology_settings() -> OntologySettings:
     if raw_version is not None and version is None:
         errors.append("verifier_version")
 
+    ocr_min_chars = _parse_positive_int(
+        "OPEN_NOTEBOOK_ONTOLOGY_OCR_MIN_CHARS", "ocr_min_chars", errors
+    )
+    ocr_dpi = _parse_positive_int("OPEN_NOTEBOOK_ONTOLOGY_OCR_DPI", "ocr_dpi", errors)
+    office_converter, office_args, office_timeout = _parse_office(errors)
+
     operator_id = os.getenv("OPEN_NOTEBOOK_ONTOLOGY_OPERATOR_ID", "").strip() or None
     scratch_root = Path(
         os.getenv(
@@ -218,6 +312,15 @@ def get_ontology_settings() -> OntologySettings:
         verifier_sha256=digest,
         verifier_version=version,
         verifier_scratch_root=scratch_root,
+        import_root=_parse_import_root(errors),
+        office_converter=office_converter,
+        office_converter_args=office_args,
+        office_converter_timeout_seconds=office_timeout,
+        ocr_engine=_parse_ocr_engine(errors),
+        ocr_languages=os.getenv("OPEN_NOTEBOOK_ONTOLOGY_OCR_LANGUAGES", "").strip()
+        or None,
+        ocr_min_chars_per_page=ocr_min_chars or 32,
+        ocr_dpi=ocr_dpi or 200,
         config_errors=tuple(errors),
     )
 

@@ -20,6 +20,7 @@ from .embedding_commands import (
     embed_source_command,
     rebuild_embeddings_command,
 )
+from .ontology_commands import ontology_import_command
 from .podcast_commands import generate_podcast_command
 from .source_commands import process_source_command
 
@@ -31,5 +32,6 @@ __all__ = [
     "rebuild_embeddings_command",
     # Other commands
     "generate_podcast_command",
+    "ontology_import_command",
     "process_source_command",
 ]

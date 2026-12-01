@@ -1,0 +1,7 @@
+-- Migration 30 rollback: remove the ontology import job table (issue #19).
+--
+-- Only import job records are lost. Sources the importer created, and every
+-- ontology record it staged, are owned by migrations 29 and its snapshot
+-- tables, so they stay as they are.
+
+REMOVE TABLE IF EXISTS ontology_import_job;

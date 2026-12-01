@@ -24,10 +24,19 @@ Publication uses an operator-supplied, digest-pinned Open Ontologies executable 
 - Relying only on network egress. It stops data leaving, but generic flows would hang instead of returning a clear configuration error.
 - Importing the verifier as a library or downloading it at runtime. It would add an unpinned runtime dependency and bypass digest verification.
 
+## Import extraction (step 3)
+
+An import (#19) reads a manifest inside one configured read-only root and extracts locally, with nothing sent anywhere:
+
+- PDF text and layout come from `pdfplumber`; a page with no text layer is rendered and OCR'd by a local engine only (Apple Vision on macOS, a local Tesseract otherwise), configured by `OPEN_NOTEBOOK_ONTOLOGY_OCR_ENGINE`.
+- DOCX is read structurally with `python-docx` (already a content-core dependency). Legacy DOC and RTF need an operator-approved local converter (`OPEN_NOTEBOOK_ONTOLOGY_OFFICE_CONVERTER`, normally LibreOffice); without one they are reported as unsupported rather than silently skipped.
+- Marker, MinerU and any hosted parser or OCR service are never used for an import, because none of them return the page, clause, table-cell and bounding-box locators a citation needs (see [ADR-0XX marker/MinerU](ADR-0XX-marker-mineru-pdf-engines.md)).
+- The import stores the page-aware text directly on the managed Source and does not run the generic source graph again; serving that file reuses the stored extract while its provenance matches the file.
+
 ## Consequences
 
 - The deployment must prepare local model, embedding and parser endpoints before activation; incomplete configuration fails closed with check IDs rather than falling back to hosted services.
 - Operator credentials and endpoint allowlists are operational responsibilities, documented in [Ontology mode](../../5-CONFIGURATION/ontology.md).
 - The verifier is a separate executable pinned per platform; v2.1.0 has no Linux aarch64 asset, so the protected worker must be Linux x86-64 or use a separately pinned build.
-- Placeholder mutation routes return `501` until their owning steps implement imports, review and publication. They already enforce the final authentication and readiness boundaries.
+- Review and publication routes return `501` until their owning steps implement them. They already enforce the final authentication and readiness boundaries; the import route is implemented by #19.
 - No ontology schema or audit table exists in this step. #18 and #21 persist the resolved operator identity and verifier evidence when they add those records.
