@@ -65,6 +65,11 @@ def _patch_checks(*, parser=True, ask=True, publication=True, password=True):
             "open_notebook.ontology.verifier.get_verifier_status",
             return_value=Status(),
         ),
+        # The decision tables a review writes its evidence into.
+        patch(
+            "open_notebook.ontology.readiness._evidence_store_check",
+            new=AsyncMock(return_value=True),
+        ),
     ]
 
 
@@ -80,10 +85,10 @@ async def test_disabled_mode_reports_nothing_ready():
 
 @pytest.mark.asyncio
 async def test_operations_are_ready_independently():
-    parsers, asks, password, verifier = _patch_checks(
+    parsers, asks, password, verifier, evidence = _patch_checks(
         parser=False, ask=True, publication=False
     )
-    with parsers, asks, password, verifier:
+    with parsers, asks, password, verifier, evidence:
         readiness = await evaluate_readiness(_settings())
 
     assert readiness.import_ready is False
@@ -95,10 +100,10 @@ async def test_operations_are_ready_independently():
 
 @pytest.mark.asyncio
 async def test_valid_local_ask_does_not_require_parser_or_verifier():
-    parsers, asks, password, verifier = _patch_checks(
+    parsers, asks, password, verifier, evidence = _patch_checks(
         parser=False, ask=True, publication=False
     )
-    with parsers, asks, password, verifier:
+    with parsers, asks, password, verifier, evidence:
         readiness = await evaluate_readiness(_settings())
 
     assert readiness.ask_ready is True
@@ -109,12 +114,13 @@ async def test_valid_local_ask_does_not_require_parser_or_verifier():
 
 @pytest.mark.asyncio
 async def test_missing_operator_configuration_only_blocks_publication():
-    parsers, asks, password, verifier = _patch_checks()
+    parsers, asks, password, verifier, evidence = _patch_checks()
     with (
         parsers,
         asks,
         password,
         verifier,
+        evidence,
         patch(
             "open_notebook.ontology.readiness.get_secret_from_env",
             return_value="app-password",
@@ -135,11 +141,12 @@ async def test_missing_operator_configuration_only_blocks_publication():
 
 @pytest.mark.asyncio
 async def test_missing_app_password_blocks_every_operation():
-    parsers, asks, _password, verifier = _patch_checks()
+    parsers, asks, _password, verifier, evidence = _patch_checks()
     with (
         parsers,
         asks,
         verifier,
+        evidence,
         patch(
             "open_notebook.ontology.readiness.get_secret_from_env", return_value=None
         ),
@@ -153,8 +160,8 @@ async def test_missing_app_password_blocks_every_operation():
 
 @pytest.mark.asyncio
 async def test_response_contains_only_booleans_and_check_ids():
-    parsers, asks, password, verifier = _patch_checks(publication=False)
-    with parsers, asks, password, verifier:
+    parsers, asks, password, verifier, evidence = _patch_checks(publication=False)
+    with parsers, asks, password, verifier, evidence:
         readiness = await evaluate_readiness(_settings())
 
     payload = readiness.as_response()
@@ -178,13 +185,14 @@ async def test_response_contains_only_booleans_and_check_ids():
 async def test_startup_warning_lists_failing_check_ids_without_values():
     from open_notebook.ontology.readiness import log_startup_readiness
 
-    parsers, asks, password, verifier = _patch_checks(publication=False)
+    parsers, asks, password, verifier, evidence = _patch_checks(publication=False)
     warnings: list[str] = []
     with (
         parsers,
         asks,
         password,
         verifier,
+        evidence,
         patch(
             "open_notebook.ontology.readiness.get_ontology_settings",
             return_value=_settings(),

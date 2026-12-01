@@ -180,11 +180,17 @@ def test_manifest_records_snapshot_scope_versions_and_digests() -> None:
     assert manifest["scope"] == sorted([seed["notebook_a"]])
     assert manifest["mapping_version"] == MAPPING_VERSION
     assert manifest["shapes_version"] == SHAPES_VERSION
-    assert manifest["documents"] == ["base.ttl", "candidate.ttl", "shapes.ttl"]
+    assert manifest["documents"] == [
+        "base.ttl",
+        "candidate.ttl",
+        "schema.ttl",
+        "shapes.ttl",
+    ]
 
     for name, document in (
         ("base.ttl", result.base),
         ("candidate.ttl", result.candidate),
+        ("schema.ttl", result.schema),
         ("shapes.ttl", result.shapes),
     ):
         assert manifest["digests"][name] == sha256_text(document)
@@ -195,7 +201,7 @@ def test_documents_are_well_formed_turtle() -> None:
     staged = _publish(seed)
     result = _export(seed, staged["snapshot_id"])
 
-    for document in (result.base, result.candidate, result.shapes):
+    for document in (result.base, result.candidate, result.schema, result.shapes):
         assert document.endswith("\n")
         assert document.isascii()
         _turtle_statements(document)

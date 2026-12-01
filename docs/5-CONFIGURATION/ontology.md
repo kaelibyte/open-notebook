@@ -2,7 +2,7 @@
 
 Ontology mode is an opt-in, protected installation profile. It is for controlled engineering evidence: drawings, supplier claims and requirement clauses that must not leave the machine. The feature is absent by default. Ordinary Source, Search, Ask, Chat, transformations and podcasts behave as before unless it is enabled.
 
-This page covers steps 1 and 3 of the native ontology work: the feature gate, operator boundary, local-only processing policy, readiness, local file import with page-aware extraction, the pinned Open Ontologies verifier, and the protected deployment. Review and publication arrive in later steps; their routes exist now at their final paths but return `501`.
+This page covers steps 1, 3 and 5 of the native ontology work: the feature gate, operator boundary, local-only processing policy, readiness, local file import with page-aware extraction, local semantic review, publication with an auditable history, the pinned Open Ontologies verifier, and the protected deployment.
 
 ## What the gate controls
 
@@ -61,7 +61,7 @@ Readiness is per operation, not one global switch:
 |---|---|
 | Import (local file or text) | App password, valid configuration, local parser selection and runtime. No language, TTS, parser HTTP endpoint or verifier is required when unused. Audio and video additionally need a local speech-to-text model. Embedding is only needed when the import asks for it |
 | Ask | App password, valid configuration, and the actual request's strategy, answer and final-answer models plus its default embedding model. Import parser and verifier settings are irrelevant |
-| Review and publication | App password, valid configuration, operator identity and credential, verifier path/digest/version and a passing preflight |
+| Review and publication | App password, valid configuration, operator identity and credential, verifier path/digest/version and a passing preflight, and the review, publication and evidence tables the decision history is written to (`evidence_store`) |
 
 `GET /api/ontology/operator` requires the operator credential. It returns the configured operator ID and the cached verifier version, SHA-256 and preflight status. It never returns the token or executable path.
 
@@ -78,7 +78,11 @@ Startup logs one warning listing the failing check IDs when the mode is enabled 
 | Import request is invalid (no manifest key, a key that leaves the root, an empty notebook list, a client-supplied operator or root) | `400` |
 | Named corpus, notebook or expected snapshot does not exist | `404` |
 | An import ran and its report is answered | `202` queued, or `200` for a dry run |
-| Valid operator on a placeholder write | `501` |
+| Review or publish request is malformed, names a client-supplied actor, or records a deviation without supporting evidence | `400` |
+| Snapshot is not staged, is empty or states no claim, or its scope is not the one the review names | `400` |
+| Snapshot is missing | `404` |
+| Two decisions race on one review version, the corpus pointer moved, or the binding generation changed | `409` |
+| The review cannot be approved or the publication is refused: a required check is incomplete, a conclusion or assertion was not acknowledged, or the approved binding changed | `409` with the gate problems |
 
 ## Local-only processing
 
@@ -314,7 +318,7 @@ requirement.
 The import report's per-item `normalization` block and the staged records are
 what a reviewer reads; nothing in this pass approves an assertion or makes
 one govern an applicability decision. Review and publication of these records
-are subsequent steps.
+is described under [Review and publication](#review-and-publication).
 
 ### What an imported Source contains, and what users can open
 
@@ -385,7 +389,7 @@ Mount the binary read-only into the API and worker containers at an absolute pat
 
 Preflight runs `--help`, a `status` call in a fresh data directory, and a small synthetic Turtle load/reason/stats batch in one process. A failed preflight is a readiness failure, not an API crash, so the operator can read which check failed.
 
-Preflight is a **startup capability check of the pinned binary**, not a verification of any snapshot. It fails below `publication_ready` until it passes, and it is cached for the process. No publication has run yet: the review and publish routes return `501`, and nothing in this release requires a verifier report or a reviewer's approval before a snapshot becomes active. Those publication controls — running Open Ontologies on a snapshot's export, recording its report, and refusing to publish without it and without reviewer approval — are the deliverable of [#21](https://github.com/kaelibyte/open-notebook/issues/21).
+Preflight is a **startup capability check of the pinned binary**, not a verification of any snapshot. It fails below `publication_ready` until it passes, and it is cached for the process.
 
 Each run gets a new private directory under `OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_SCRATCH_ROOT`, a fresh store, `--no-connect`, and no reused data directory. The runner accepts only local batch verbs and paths beneath its own run directory; it refuses URLs, absolute paths and `..`. The verifier reads staged files and writes only its own output. SurrealDB remains the source of record, and a scratch path is never durable evidence. Publication steps in #21 copy closure exports and certificates into an artifact manifest before the run is closed.
 
@@ -403,6 +407,107 @@ snapshot/export work of [#18](https://github.com/kaelibyte/open-notebook/issues/
 and is tracked as a follow-up in
 [#31](https://github.com/kaelibyte/open-notebook/issues/31); until it lands, do
 not treat an exported snapshot as a release record.
+
+## Review and publication
+
+A staged snapshot governs nothing until it is reviewed and published. The two
+operator routes below do that, and `GET` routes let a reviewer read the same
+facts back.
+
+### What a review does
+
+`POST /api/ontology/reviews` with `snapshot_id`, `notebook_ids` and, for a
+refusal, `"decision": "reject"`:
+
+1. **Validates the snapshot.** Ontology mode and its configuration must be
+   valid, the snapshot must be staged, its notebook scope must be the one the
+   request names, and it must state at least one claim or ontology axiom. An
+   empty or bookkeeping-only snapshot is `400`.
+2. **Exports it.** The candidate records go to `candidate.ttl`, the ontology
+   axioms to `schema.ttl`, and the SHACL shapes to `shapes.ttl`, all
+   deterministic. An export is not an evidence read: it carries locators and
+   digests, not cited text.
+3. **Runs the pinned verifier locally**, in a fresh scratch directory with an
+   in-memory store, a blank environment and controlled file names: a plan
+   against the active snapshot's documents, a SHACL validation of the
+   candidate, and two independent `owl-rl` closure runs (active, candidate),
+   the candidate's run emitting a derivation certificate when the tool
+   supports one.
+4. **Judges the report, not the exit status.** The pinned CLI exits zero with
+   `conforms: false`, so conformance is `result.conforms === true`, both
+   reasoning runs must reach a fixpoint (`null` conformance is "undetermined",
+   never a pass), and the plan must report a risk score. A missing record is an
+   incomplete required check.
+5. **Compares both directions.** The two closures are compared as N-Triples:
+   added and removed conclusions are reported separately, and a document that
+   cannot be parsed as N-Triples is reported as *undecidable* instead of being
+   read as "no change". Separately, the snapshots' assertion revisions are
+   compared by claim: a requirement the candidate no longer states is a lost
+   assertion, and a claim whose revision content moved is a changed claim.
+6. **Binds the approval.** The review records the snapshot ids, every export
+   digest, the scope, the shapes and mapping versions, the tool version, its
+   SHA-256 and the reasoning profile. It also records the policy the deployment
+   declared: which model, embedding and parser hosts are allowlisted.
+7. **Records an append-only decision.** Accepted and refused reviews are both
+   written. A reviewer must acknowledge what changed: any added or lost
+   conclusion, a lost assertion, or a plan risk of `medium` or higher needs an
+   `acknowledgement`; a first snapshot also needs one, so every corpus names
+   the person who approved its baseline. An acknowledgement that reports
+   changes needs `evidence` that points at a record, URL, digest or locator.
+
+A review that fails a required check or is missing its acknowledgement records
+its refusal and answers `409` with the failing checks in `problems`; the
+snapshot is left `rejected` and the corpus is unchanged. `"decision": "reject"`
+records an operator's rejection with a rationale and runs no verifier.
+
+### What a publication does
+
+`POST /api/ontology/snapshots/{id}/publish` with `notebook_ids`,
+`expected_version` (the review version the operator read) and optionally
+`expected_binding_generation`, `expected_previous_snapshot`
+(`null` means "the corpus had none") and an acknowledgement:
+
+1. The snapshot must be approved for that review version.
+2. **The semantic review runs again**, on the inputs as they are now.
+3. The new binding must equal the approved one. A moved active snapshot, a
+   changed candidate export, or a verifier replaced in place all make the
+   approval stale, and the publish is refused with `409` and the changed
+   fields.
+4. Only then does the compare-and-set publish run, inside one SurrealDB
+   transaction that re-checks the pointer, the item count and the binding
+   generation. A failure leaves the previous snapshot active.
+
+Every attempt is written to the publication history, refused ones included,
+with its reason. A successful publication also records which assertion
+revisions it superseded and which claim each one was replaced by, and names the
+review and the export digests it published. Other staged candidates of the
+corpus become `superseded` and must be reviewed again.
+
+### Reading the history
+
+- `GET /api/ontology/reviews?corpus=…&notebook_ids=…` — review and publication
+  events, newest paged with `limit` and `offset`.
+- `GET /api/ontology/history?corpus=…&notebook_ids=…` — the same plus
+  supersessions and gap placements, with the active snapshot the history
+  reproduces.
+- `GET /api/ontology/snapshots/{id}`, `…/validation`, `…/history` — one
+  snapshot's review state, whether it can be reviewed and why not, and its
+  events.
+- `GET /api/ontology/gaps?corpus=…&notebook_ids=…` — the unresolved-inputs
+  queue, status and kind ordered, paged the same way.
+- `GET /api/ontology/evidence/{revision_id}/access?corpus=…&snapshot=…&notebook_ids=…`
+  — whether a published revision's evidence is still reachable. It is not once
+  the snapshot is no longer active, the revision is superseded, the binding
+  generation changed, or the cited source left the caller's notebooks.
+
+### What is not covered yet
+
+The certificate is produced and retained, but this step does not run the Lean
+`oo-cert` checker: the deployment has no Lean toolchain. The review records
+`certificate.checker: null`, and offline replay and checker verification are
+[#25](https://github.com/kaelibyte/open-notebook/issues/25). A review of a very
+large corpus runs the verifier inside the API request rather than in the
+worker.
 
 ## Protected deployment
 

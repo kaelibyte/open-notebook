@@ -6,15 +6,25 @@ same bytes, in the same order, with the same digests. Nothing here reads the
 current database state: only the exact records of the snapshot are exported,
 so a later publish never changes an earlier export.
 
-Three Turtle documents are produced:
+Four Turtle documents are produced:
 
 ``base.ttl``
     The baseline the candidate is compared against: the parent snapshot's
-    candidate when the snapshot has one, otherwise an empty baseline.
+    candidate when the snapshot has one, otherwise an empty baseline. It is
+    produced only when a caller asks for it.
 ``candidate.ttl``
     The snapshot's assertions, revisions, evidence and review state.
 ``shapes.ttl``
-    The SHACL shapes of the snapshot's shapes version.
+    The SHACL shapes of the snapshot's shapes version. They are about the
+    records of this export (a quote digest, a review state), which is why they
+    are validated against the records rather than against the asserted graph:
+    the asserted graph is what the reasoning profile reads.
+``schema.ttl``
+    The TBox: the ontology axioms the snapshot asserts (a class hierarchy, a
+    domain or range axiom, a sub-property axiom). They are separated because
+    they are what a reasoning profile reads directly: a change to one of them
+    changes conclusions about instance records that did not change, and the
+    semantic review must show that change.
 
 Alongside them a manifest records the snapshot ids, scope, versions and the
 SHA-256 digest of every document.
@@ -31,6 +41,7 @@ from open_notebook.ontology.repository import SHAPES_VERSION
 
 #: Prefix used for every exported ontology record.
 RACN = "urn:racn:"
+RDFS = "http://www.w3.org/2000/01/rdf-schema#"
 
 PREFIXES: tuple[tuple[str, str], ...] = (
     ("racn", RACN),
@@ -73,6 +84,51 @@ LINK_FIELDS = frozenset(
 #: Timestamps are excluded so an export stays byte-identical across runs.
 VOLATILE_FIELDS = frozenset({"created", "updated", "published_at"})
 
+#: Predicates whose statements are ontology axioms (the TBox) rather than
+#: statements about a record. The export separates them into ``schema.ttl`` so a
+#: reasoning profile can read them as axioms, and the review can show what a
+#: changed axiom does to conclusions about unchanged instance records.
+ONTOLOGY_AXIOM_PREDICATES = frozenset(
+    {
+        "subClassOf",
+        "subPropertyOf",
+        "domain",
+        "range",
+        "equivalentClass",
+        "equivalentProperty",
+        "inverseOf",
+        "disjointWith",
+        "disjointUnionOf",
+        "complementOf",
+        "unionOf",
+        "intersectionOf",
+        "oneOf",
+        "onProperty",
+        "someValuesFrom",
+        "allValuesFrom",
+        "hasValue",
+        "cardinality",
+        "minCardinality",
+        "maxCardinality",
+    }
+)
+
+#: The assertion kinds whose statements are the TBox. Together with an
+#: ``rdfs:`` axiom predicate this is what makes an assertion an axiom; no
+#: ordinary knowledge type qualifies, so an extracted requirement whose text
+#: merely mentions "subClassOf" stays a record.
+SCHEMA_ASSERTION_KINDS = frozenset({"ontology_axiom", "tbox"})
+
+#: What an export does and does not say about the evidence it cites. It is
+#: written into every manifest, because the export carries locators and
+#: digests, never the cited text itself.
+SCOPE_STATEMENT = (
+    "This export contains ontology records, their evidence locators and digests, "
+    "and the ontology axioms the snapshot asserts. It does not contain source "
+    "text: cited passages are available only through a live binding and a current "
+    "notebook scope in the Open Notebook database."
+)
+
 
 class ExportError(ValueError):
     """The snapshot cannot be exported deterministically."""
@@ -80,13 +136,19 @@ class ExportError(ValueError):
 
 @dataclass(frozen=True)
 class SnapshotExport:
-    """The three Turtle documents and their manifest."""
+    """The Turtle documents and their manifest.
+
+    ``base`` is empty when the caller asked for candidate documents only: a
+    review always reasons over the *active* snapshot's candidate, so the
+    baseline of a parent snapshot is not needed for one.
+    """
 
     base: str
     candidate: str
     shapes: str
     manifest: str
     manifest_data: dict[str, Any] = field(default_factory=dict)
+    schema: str = ""
 
     @property
     def digests(self) -> dict[str, str]:
@@ -94,12 +156,16 @@ class SnapshotExport:
 
     def files(self) -> dict[str, bytes]:
         """The export as the files a caller writes or hands to a verifier."""
-        return {
-            "base.ttl": self.base.encode("utf-8"),
+        files = {
             "candidate.ttl": self.candidate.encode("utf-8"),
             "shapes.ttl": self.shapes.encode("utf-8"),
             "manifest.json": self.manifest.encode("utf-8"),
         }
+        if self.schema:
+            files["schema.ttl"] = self.schema.encode("utf-8")
+        if self.base:
+            files["base.ttl"] = self.base.encode("utf-8")
+        return files
 
 
 def _escape(text: str) -> str:
@@ -228,6 +294,49 @@ def _record_statements(table: str, records: Sequence[Mapping[str, Any]]) -> list
     return lines
 
 
+def is_ontology_axiom(record: Mapping[str, Any]) -> bool:
+    """True when an assertion states an ontology axiom rather than a fact."""
+    if str(record.get("assertion_kind") or "") in SCHEMA_ASSERTION_KINDS:
+        return True
+    predicate = str(record.get("predicate") or "")
+    return predicate.startswith(RDFS) and predicate.rsplit("#", 1)[-1] in (
+        ONTOLOGY_AXIOM_PREDICATES
+    )
+
+
+def _serialise_graph(triples: Iterable[tuple[str, str, str]], comment: str) -> str:
+    """A document of one sorted ``<s> <p> <o> .`` line per triple.
+
+    Plain N-Triples: no prefixes and no term abbreviations, so a diff between
+    two documents is exactly the changed statement and a reader that is not a
+    full Turtle parser (the closure comparison) can still read it.
+    """
+    lines = [f"# {comment}"]
+    for subject, predicate, object_term in sorted(set(triples)):
+        lines.append(f"{subject} {predicate} {object_term} .")
+    return "\n".join(lines) + "\n"
+
+
+def _schema_triples(
+    records: Sequence[Mapping[str, Any]],
+) -> list[tuple[str, str, str]]:
+    """The TBox the axioms among ``records`` assert.
+
+    Every axiom is independent of the snapshot it appears in: a class
+    hierarchy stated in two different candidates becomes the same two terms,
+    so a change to one axiom shows up as a removed and an added statement
+    rather than as two unrelated records.
+    """
+    triples: list[tuple[str, str, str]] = []
+    for record in records:
+        if not is_ontology_axiom(record):
+            continue
+        predicate = _assertion_predicate(record)
+        object_term = _assertion_object(record)
+        triples.append((_assertion_subject(record), predicate, object_term))
+    return triples
+
+
 def _assertion_triples(
     records: Sequence[Mapping[str, Any]], *, include_unreviewed: bool = True
 ) -> list[str]:
@@ -287,6 +396,7 @@ def build_export(
     baseline: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
     baseline_kind: str = "derived",
     baseline_snapshot: str | None = None,
+    include_base: bool = True,
 ) -> SnapshotExport:
     """Build the deterministic export of one snapshot.
 
@@ -294,7 +404,8 @@ def build_export(
     :func:`open_notebook.ontology.repository.read_snapshot_items` returns
     them. ``baseline`` is the parent snapshot's records when the caller has
     them; without a parent the baseline document is empty and the manifest
-    says so.
+    says so. ``include_base`` is false for the semantic review, which reasons
+    over the active snapshot's own candidate document instead of a parent's.
     """
     candidate_tables = {
         table: list(records) for table, records in candidate.items() if records
@@ -302,27 +413,41 @@ def build_export(
     baseline_tables = {
         table: list(records) for table, records in (baseline or {}).items() if records
     }
+    candidate_assertions = _assertion_partition(candidate_tables)
+    baseline_assertions = _assertion_partition(baseline_tables)
 
     base_statements: list[str] = []
-    for table in sorted(baseline_tables):
-        base_statements.extend(_record_statements(table, baseline_tables[table]))
-    base_statements.extend(
-        _assertion_triples(
-            baseline_tables.get("ontology_assertion", []),
-            include_unreviewed=False,
+    if include_base:
+        for table in sorted(baseline_tables):
+            base_statements.extend(_record_statements(table, baseline_tables[table]))
+        base_statements.extend(
+            _assertion_triples(
+                baseline_assertions[0],
+                include_unreviewed=False,
+            )
         )
-    )
 
     candidate_statements: list[str] = []
     for table in sorted(candidate_tables):
         candidate_statements.extend(_record_statements(table, candidate_tables[table]))
     candidate_statements.extend(
-        _assertion_triples(candidate_tables.get("ontology_assertion", []))
+        _assertion_triples(candidate_assertions[0], include_unreviewed=True)
     )
 
-    base = _document(
-        _prefix_header(f"Baseline of {snapshot_id} ({baseline_kind})"),
-        base_statements,
+    schema = _serialise_graph(
+        [
+            *_schema_triples(baseline_assertions[1]),
+            *_schema_triples(candidate_assertions[1]),
+        ],
+        f"Ontology axioms of {snapshot_id}",
+    )
+    base = (
+        _document(
+            _prefix_header(f"Baseline of {snapshot_id} ({baseline_kind})"),
+            base_statements,
+        )
+        if include_base
+        else ""
     )
     candidate_document = _document(
         _prefix_header(f"Candidate {snapshot_id}"),
@@ -334,18 +459,21 @@ def build_export(
     )
 
     documents = {
-        "base.ttl": base,
         "candidate.ttl": candidate_document,
         "shapes.ttl": shapes,
+        "schema.ttl": schema,
     }
+    if include_base:
+        documents["base.ttl"] = base
     digests = {name: sha256_text(text) for name, text in sorted(documents.items())}
     manifest_data: dict[str, Any] = {
-        "format": "racn-ontology-export/1",
+        "format": "racn-ontology-export/2",
         "corpus_id": corpus_id,
         "snapshot_id": snapshot_id,
         "scope": sorted(str(item) for item in scope),
         "mapping_version": mapping_version,
         "shapes_version": shapes_version,
+        "profile": export_profile(),
         "baseline_kind": baseline_kind,
         "baseline_snapshot": baseline_snapshot,
         "documents": sorted(documents),
@@ -371,6 +499,7 @@ def build_export(
                 for table in sorted(candidate_tables)
             },
         },
+        "scope_statement": SCOPE_STATEMENT,
     }
     manifest = (
         json.dumps(manifest_data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
@@ -381,7 +510,18 @@ def build_export(
         shapes=shapes,
         manifest=manifest,
         manifest_data=manifest_data,
+        schema=schema,
     )
+
+
+def _assertion_partition(
+    tables: Mapping[str, Sequence[Mapping[str, Any]]],
+) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]:
+    """Split a snapshot's assertions into its records and its ontology axioms."""
+    assertions = list(tables.get("ontology_assertion", []))
+    statements = [record for record in assertions if not is_ontology_axiom(record)]
+    axioms = [record for record in assertions if is_ontology_axiom(record)]
+    return statements, axioms
 
 
 def _shape_statements() -> list[str]:
@@ -420,11 +560,21 @@ def shapes_version() -> str:
     return SHAPES_VERSION
 
 
+def export_profile() -> str:
+    """The rule profile an export's ontology axioms are meant to be reasoned under."""
+    from open_notebook.ontology.semantic_review import PROFILE
+
+    return PROFILE
+
+
 __all__ = [
     "ExportError",
     "KNOWN_NAMESPACES",
     "PREFIXES",
+    "SCOPE_STATEMENT",
     "SnapshotExport",
     "build_export",
+    "export_profile",
+    "is_ontology_axiom",
     "shapes_version",
 ]

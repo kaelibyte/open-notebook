@@ -1,0 +1,15 @@
+-- Migration 31 rollback: remove the ontology review, publication and audit
+-- tables (issue #21).
+--
+-- Snapshots, assertions, evidence and every published pointer live in the
+-- migration 29 and 30 tables, so they stay exactly as they are; only the
+-- decision history this step added is removed. The four review-event fields
+-- added above are left in place: removing them would try to strip values from
+-- rows another step wrote and the table rejects unknown fields, not missing
+-- ones, so an older build keeps working with them present.
+
+REMOVE TABLE IF EXISTS ontology_snapshot_review;
+REMOVE TABLE IF EXISTS ontology_snapshot_publication;
+REMOVE TABLE IF EXISTS ontology_snapshot_supersession;
+REMOVE TABLE IF EXISTS ontology_verification_bundle;
+REMOVE TABLE IF EXISTS ontology_gap_status;

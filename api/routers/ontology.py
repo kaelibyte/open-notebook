@@ -14,6 +14,8 @@ from open_notebook.exceptions import (
 )
 from open_notebook.ontology import importer
 from open_notebook.ontology import manifest as manifest_module
+from open_notebook.ontology import repository as repository_module
+from open_notebook.ontology import review as review_module
 from open_notebook.ontology.auth import OperatorIdentity, require_operator
 from open_notebook.ontology.config import get_ontology_settings
 from open_notebook.ontology.readiness import evaluate_readiness
@@ -179,27 +181,267 @@ async def get_ontology_import(job_id: str) -> dict:
     return job
 
 
-@router.post("/ontology/reviews", status_code=501)
+@router.post("/ontology/reviews", status_code=201)
 async def create_ontology_review(
-    _ready: PublicationReadyDep, identity: OperatorDep
-) -> dict:
-    return {
-        "operator_id": identity.id,
-        "detail": "Ontology review is not implemented until step 5 (#21)",
-    }
-
-
-@router.post("/ontology/snapshots/{snapshot_id}/publish", status_code=501)
-async def publish_ontology_snapshot(
-    snapshot_id: str,
+    body: dict[str, Any],
     _ready: PublicationReadyDep,
     identity: OperatorDep,
+) -> JSONResponse:
+    """Review a staged snapshot and record the operator's decision.
+
+    The request names the snapshot, the notebooks its scope must still cover,
+    the decision (``approve`` by default, or ``reject``), the rationale and the
+    operator's supporting evidence. A deviation or precedence decision needs
+    evidence. The actor is always the server-configured operator.
+    """
+    for forbidden in ("actor", "operator_id", "operator"):
+        if forbidden in body:
+            raise HTTPException(
+                status_code=400,
+                detail=f"'{forbidden}' is server-configured and may not be set by a request",
+            )
+    decision = body.get("decision", "approve")
+    if decision not in ("approve", "reject"):
+        raise HTTPException(
+            status_code=400, detail="'decision' must be 'approve' or 'reject'"
+        )
+    evidence = _evidence(body)
+    requires_evidence = body.get("requires_supporting_evidence") is True or (
+        isinstance(body.get("acknowledgement"), dict)
+        and body["acknowledgement"].get("reported") is True
+    )
+    if requires_evidence and not _supported(evidence):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "this review records a departure or precedence decision and needs "
+                "supporting evidence: at least one evidence entry with a locator"
+            ),
+        )
+    try:
+        result = await review_module.create_review(
+            snapshot_id=_require_text(body, "snapshot_id"),
+            notebook_ids=_require_notebooks(body),
+            actor=identity.id,
+            decision=decision,
+            rationale=_optional_text(body, "rationale"),
+            evidence=evidence,
+            acknowledgement=body.get("acknowledgement"),
+            expected_version=body.get("expected_version"),
+        )
+    except review_module.PublishRejected as refusal:
+        return JSONResponse(
+            status_code=409,
+            content={"detail": str(refusal), "problems": refusal.problems},
+        )
+    except repository_module.PublishConflict as conflict:
+        return JSONResponse(
+            status_code=409,
+            content={"detail": str(conflict), "kind": conflict.kind},
+        )
+    return JSONResponse(status_code=201, content=result)
+
+
+@router.post("/ontology/snapshots/{snapshot_id}/publish", status_code=201)
+async def publish_ontology_snapshot(
+    snapshot_id: str,
+    body: dict[str, Any],
+    _ready: PublicationReadyDep,
+    identity: OperatorDep,
+) -> JSONResponse:
+    """Publish an approved snapshot through the compare-and-set step.
+
+    The publication re-runs the semantic review over the current inputs and
+    refuses the publish when the binding moved since the approval, when a
+    required check is missing, or when the active pointer is not what the
+    caller expects. A refused publish leaves the previous snapshot active.
+    """
+    for forbidden in ("actor", "operator_id", "operator"):
+        if forbidden in body:
+            raise HTTPException(
+                status_code=400,
+                detail=f"'{forbidden}' is server-configured and may not be set by a request",
+            )
+    try:
+        result = await review_module.publish_snapshot(
+            snapshot_id=snapshot_id,
+            notebook_ids=_require_notebooks(body),
+            actor=identity.id,
+            expected_version=_require_int(body, "expected_version"),
+            expected_binding_generation=_optional_int(
+                body, "expected_binding_generation"
+            ),
+            expected_previous_snapshot=body.get(
+                "expected_previous_snapshot", "__current__"
+            ),
+            acknowledgement=body.get("acknowledgement"),
+            rationale=_optional_text(body, "rationale"),
+        )
+    except review_module.PublishRejected as refusal:
+        return JSONResponse(
+            status_code=409,
+            content={"detail": str(refusal), "problems": refusal.problems},
+        )
+    except repository_module.PublishConflict as conflict:
+        return JSONResponse(
+            status_code=409,
+            content={"detail": str(conflict), "kind": conflict.kind},
+        )
+    return JSONResponse(status_code=201, content=result)
+
+
+@router.get("/ontology/snapshots/{snapshot_id}")
+async def get_ontology_snapshot(
+    snapshot_id: str, notebook_ids: str | None = None
 ) -> dict:
+    """One snapshot's review and publication state under a live notebook scope."""
+    return await review_module.snapshot_state(snapshot_id, _scope_list(notebook_ids))
+
+
+@router.get("/ontology/snapshots/{snapshot_id}/validation")
+async def validate_ontology_snapshot(
+    snapshot_id: str, notebook_ids: str | None = None
+) -> dict:
+    """Whether the snapshot can be reviewed at all, and why not when it cannot."""
+    return await review_module.validate_snapshot(snapshot_id, _scope_list(notebook_ids))
+
+
+@router.get("/ontology/reviews")
+async def list_ontology_reviews(
+    corpus: str,
+    notebook_ids: str,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict:
+    """The review and decision history of one corpus, one stable page at a time.
+
+    Entries come from the append-only decision rows, so they reproduce what was
+    decided, by whom and against which binding rather than the snapshot's
+    current state. Only review and publication events are listed here; the gap
+    placements have their own queue.
+    """
+    history = await review_module.snapshot_history(
+        corpus, _scope_list(notebook_ids, required=True), limit=limit, offset=offset
+    )
+    reviews = [event for event in history["events"] if event["kind"] == "review"]
+    publications = [
+        event for event in history["events"] if event["kind"] == "publication"
+    ]
     return {
-        "operator_id": identity.id,
-        "snapshot_id": snapshot_id,
-        "detail": "Ontology publication is not implemented until step 5 (#21)",
+        "corpus_id": history["corpus_id"],
+        "active_snapshot": history["active_snapshot"],
+        "limit": history["limit"],
+        "offset": history["offset"],
+        "total": history["total"],
+        "has_more": history["has_more"],
+        "next_offset": history["next_offset"],
+        "reviews": reviews,
+        "publications": publications,
     }
+
+
+@router.get("/ontology/snapshots/{snapshot_id}/history")
+async def get_ontology_snapshot_history(
+    snapshot_id: str, notebook_ids: str | None = None, limit: int = 50, offset: int = 0
+) -> dict:
+    state = await review_module.snapshot_state(snapshot_id, _scope_list(notebook_ids))
+    return await review_module.snapshot_history(
+        state["corpus_id"], _scope_list(notebook_ids), limit=limit, offset=offset
+    )
+
+
+@router.get("/ontology/gaps")
+async def list_ontology_gaps(
+    corpus: str,
+    notebook_ids: str,
+    status: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict:
+    """The unresolved-inputs queue, one stable page at a time."""
+    return await review_module.list_gaps(
+        corpus,
+        _scope_list(notebook_ids, required=True),
+        status=status,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/ontology/history")
+async def get_ontology_history(
+    corpus: str,
+    notebook_ids: str,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict:
+    """The review, publication and supersession history of a corpus."""
+    return await review_module.snapshot_history(
+        corpus,
+        _scope_list(notebook_ids, required=True),
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/ontology/evidence/{revision_id}/access")
+async def get_ontology_evidence_access(
+    revision_id: str, corpus: str, snapshot: str, notebook_ids: str
+) -> dict:
+    """Whether a published revision's evidence is still reachable."""
+    return await review_module.published_evidence_access(
+        corpus, snapshot, revision_id, _scope_list(notebook_ids, required=True)
+    )
+
+
+def _scope_list(raw: str | None, *, required: bool = False) -> list[str]:
+    items = [item.strip() for item in (raw or "").split(",") if item.strip()]
+    if required and not items:
+        raise HTTPException(
+            status_code=400, detail="'notebook_ids' must name at least one notebook"
+        )
+    return items
+
+
+def _evidence(body: dict[str, Any]) -> list[dict[str, Any]]:
+    value = body.get("evidence")
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise HTTPException(status_code=400, detail="'evidence' must be a list")
+    for item in value:
+        if not isinstance(item, dict):
+            raise HTTPException(
+                status_code=400, detail="every evidence entry must be an object"
+            )
+    return value
+
+
+def _supported(evidence: list[dict[str, Any]]) -> bool:
+    """True when some evidence entry points at a record, URL or digest."""
+    for entry in evidence:
+        if any(entry.get(name) for name in ("record", "record_id", "url", "digest")):
+            return True
+        locator = entry.get("locator")
+        if isinstance(locator, dict) and locator:
+            return True
+    return False
+
+
+def _require_int(body: dict[str, Any], name: str) -> int:
+    value = body.get(name)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise HTTPException(status_code=400, detail=f"'{name}' must be an integer")
+    return value
+
+
+def _optional_int(body: dict[str, Any], name: str) -> int | None:
+    value = body.get(name)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise HTTPException(status_code=400, detail=f"'{name}' must be an integer")
+    return value
 
 
 def _require_text(body: dict[str, Any], name: str) -> str:

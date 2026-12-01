@@ -1,0 +1,166 @@
+-- Migration 31: ontology review, publication and audit records (issue #21, step 5/9)
+--
+-- Additive tables only, plus four fields on `ontology_review_event` so one
+-- append-only event table can hold both assertion decisions (schema 29) and
+-- snapshot decisions (this migration).
+--
+-- Conventions:
+--   * every table is schemafull and private (PERMISSIONS NONE); access is
+--     granted by repository code that resolves the operator and a live
+--     notebook scope first.
+--   * decision rows are append-only: they carry their own deterministic key
+--     derived from (corpus, kind, snapshot, subject, expected version, input
+--     digests), so the same decision replays onto the same row and a second
+--     decision on the same version cannot exist as a separate row.
+--   * nothing here stores a file path, a tool stdout or a secret: a decision
+--     names record ids and digests, and artifacts are content-addressed rows.
+
+-- --------------------------------------------------------------------------
+-- Snapshot review state
+
+DEFINE TABLE IF NOT EXISTS ontology_snapshot SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD OVERWRITE review_state ON TABLE ontology_snapshot TYPE string DEFAULT 'pending';
+DEFINE FIELD OVERWRITE current_review_id ON TABLE ontology_snapshot TYPE option<string>;
+DEFINE FIELD OVERWRITE review_version ON TABLE ontology_snapshot TYPE int DEFAULT 0;
+DEFINE FIELD OVERWRITE export_digests ON TABLE ontology_snapshot TYPE option<object>;
+DEFINE FIELD OVERWRITE published_review_id ON TABLE ontology_snapshot TYPE option<string>;
+-- A snapshot that stopped being a candidate without being published:
+-- `superseded` (a sibling candidate of the same baseline was published) or
+-- `stale` (its review input no longer matches what it would export).
+DEFINE FIELD OVERWRITE lifecycle_reason ON TABLE ontology_snapshot TYPE option<string>;
+
+-- --------------------------------------------------------------------------
+-- Review decisions (append-only)
+
+DEFINE TABLE IF NOT EXISTS ontology_snapshot_review SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_snapshot_review TYPE string;
+DEFINE FIELD IF NOT EXISTS review_id ON TABLE ontology_snapshot_review TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_snapshot_review TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS snapshot ON TABLE ontology_snapshot_review TYPE record<ontology_snapshot>;
+DEFINE FIELD IF NOT EXISTS snapshot_key ON TABLE ontology_snapshot_review TYPE string;
+DEFINE FIELD IF NOT EXISTS kind ON TABLE ontology_snapshot_review TYPE string;
+DEFINE FIELD IF NOT EXISTS decision ON TABLE ontology_snapshot_review TYPE string;
+DEFINE FIELD IF NOT EXISTS actor ON TABLE ontology_snapshot_review TYPE string;
+DEFINE FIELD IF NOT EXISTS occurred_at ON TABLE ontology_snapshot_review TYPE datetime DEFAULT time::now();
+DEFINE FIELD IF NOT EXISTS rationale ON TABLE ontology_snapshot_review TYPE string;
+DEFINE FIELD IF NOT EXISTS evidence ON TABLE ontology_snapshot_review TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS expected_review_version ON TABLE ontology_snapshot_review TYPE int DEFAULT 0;
+DEFINE FIELD IF NOT EXISTS binding ON TABLE ontology_snapshot_review TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS findings ON TABLE ontology_snapshot_review TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS supersedes_review ON TABLE ontology_snapshot_review TYPE option<record<ontology_snapshot_review>>;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_snapshot_review TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_snapshot_review TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_snapshot_review_key ON TABLE ontology_snapshot_review FIELDS corpus, review_id UNIQUE;
+DEFINE INDEX IF NOT EXISTS ontology_snapshot_review_snapshot ON TABLE ontology_snapshot_review FIELDS snapshot, occurred_at;
+
+-- --------------------------------------------------------------------------
+-- Publication decisions (append-only)
+
+DEFINE TABLE IF NOT EXISTS ontology_snapshot_publication SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_snapshot_publication TYPE string;
+DEFINE FIELD IF NOT EXISTS publication_id ON TABLE ontology_snapshot_publication TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_snapshot_publication TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS snapshot ON TABLE ontology_snapshot_publication TYPE record<ontology_snapshot>;
+DEFINE FIELD IF NOT EXISTS snapshot_key ON TABLE ontology_snapshot_publication TYPE string;
+DEFINE FIELD IF NOT EXISTS review ON TABLE ontology_snapshot_publication TYPE option<record<ontology_snapshot_review>>;
+DEFINE FIELD IF NOT EXISTS review_key ON TABLE ontology_snapshot_publication TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS previous_snapshot ON TABLE ontology_snapshot_publication TYPE option<record<ontology_snapshot>>;
+DEFINE FIELD IF NOT EXISTS previous_snapshot_key ON TABLE ontology_snapshot_publication TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS actor ON TABLE ontology_snapshot_publication TYPE string;
+DEFINE FIELD IF NOT EXISTS occurred_at ON TABLE ontology_snapshot_publication TYPE datetime DEFAULT time::now();
+DEFINE FIELD IF NOT EXISTS rationale ON TABLE ontology_snapshot_publication TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS binding ON TABLE ontology_snapshot_publication TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS digests ON TABLE ontology_snapshot_publication TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS binding_generation ON TABLE ontology_snapshot_publication TYPE int DEFAULT 0;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_snapshot_publication TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_snapshot_publication TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_snapshot_publication_key ON TABLE ontology_snapshot_publication FIELDS corpus, publication_id UNIQUE;
+DEFINE INDEX IF NOT EXISTS ontology_snapshot_publication_snapshot ON TABLE ontology_snapshot_publication FIELDS snapshot;
+
+-- --------------------------------------------------------------------------
+-- Supersession records: which assertion revisions a publication replaced
+
+DEFINE TABLE IF NOT EXISTS ontology_snapshot_supersession SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_snapshot_supersession TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_snapshot_supersession TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS snapshot ON TABLE ontology_snapshot_supersession TYPE record<ontology_snapshot>;
+DEFINE FIELD IF NOT EXISTS snapshot_key ON TABLE ontology_snapshot_supersession TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS assertion ON TABLE ontology_snapshot_supersession TYPE record<ontology_assertion>;
+DEFINE FIELD IF NOT EXISTS superseded_revision ON TABLE ontology_snapshot_supersession TYPE record<ontology_assertion_revision>;
+DEFINE FIELD IF NOT EXISTS superseded_revision_key ON TABLE ontology_snapshot_supersession TYPE string;
+DEFINE FIELD IF NOT EXISTS replacement_revision ON TABLE ontology_snapshot_supersession TYPE option<record<ontology_assertion_revision>>;
+DEFINE FIELD IF NOT EXISTS replacement_revision_key ON TABLE ontology_snapshot_supersession TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS review ON TABLE ontology_snapshot_supersession TYPE record<ontology_snapshot_review>;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_snapshot_supersession TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_snapshot_supersession TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_snapshot_supersession_key ON TABLE ontology_snapshot_supersession FIELDS corpus, key UNIQUE;
+DEFINE INDEX IF NOT EXISTS ontology_snapshot_supersession_snapshot ON TABLE ontology_snapshot_supersession FIELDS snapshot;
+
+-- --------------------------------------------------------------------------
+-- Verification bundles (content-addressed; scope decides who may read them)
+
+DEFINE TABLE IF NOT EXISTS ontology_verification_bundle SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_verification_bundle TYPE string;
+DEFINE FIELD IF NOT EXISTS bundle_id ON TABLE ontology_verification_bundle TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_verification_bundle TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS snapshot ON TABLE ontology_verification_bundle TYPE record<ontology_snapshot>;
+DEFINE FIELD IF NOT EXISTS snapshot_key ON TABLE ontology_verification_bundle TYPE string;
+DEFINE FIELD IF NOT EXISTS scope_sha256 ON TABLE ontology_verification_bundle TYPE string;
+DEFINE FIELD IF NOT EXISTS binding_generation ON TABLE ontology_verification_bundle TYPE int DEFAULT 0;
+DEFINE FIELD IF NOT EXISTS digest ON TABLE ontology_verification_bundle TYPE string;
+DEFINE FIELD IF NOT EXISTS document ON TABLE ontology_verification_bundle TYPE string;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_verification_bundle TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_verification_bundle TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_verification_bundle_key ON TABLE ontology_verification_bundle FIELDS corpus, bundle_id UNIQUE;
+DEFINE INDEX IF NOT EXISTS ontology_verification_bundle_snapshot ON TABLE ontology_verification_bundle FIELDS snapshot;
+
+-- --------------------------------------------------------------------------
+-- Review events: assertion decisions and snapshot decisions in one history
+
+DEFINE TABLE IF NOT EXISTS ontology_review_event SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD OVERWRITE kind ON TABLE ontology_review_event TYPE string DEFAULT 'assertion';
+DEFINE FIELD OVERWRITE snapshot ON TABLE ontology_review_event TYPE option<record<ontology_snapshot>>;
+DEFINE FIELD OVERWRITE snapshot_key ON TABLE ontology_review_event TYPE option<string>;
+DEFINE FIELD OVERWRITE decision ON TABLE ontology_review_event TYPE option<string>;
+DEFINE FIELD OVERWRITE review_id ON TABLE ontology_review_event TYPE option<string>;
+DEFINE FIELD OVERWRITE evidence ON TABLE ontology_review_event TYPE option<object>;
+DEFINE FIELD OVERWRITE details ON TABLE ontology_review_event TYPE option<object>;
+
+-- --------------------------------------------------------------------------
+-- Gap history and the current gap row
+
+DEFINE TABLE IF NOT EXISTS ontology_gap SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD OVERWRITE status_reason ON TABLE ontology_gap TYPE option<string>;
+DEFINE FIELD OVERWRITE closed_review ON TABLE ontology_gap TYPE option<record<ontology_snapshot_review>>;
+
+DEFINE TABLE IF NOT EXISTS ontology_gap_status SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_gap_status TYPE string;
+DEFINE FIELD IF NOT EXISTS status_key ON TABLE ontology_gap_status TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_gap_status TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS gap ON TABLE ontology_gap_status TYPE record<ontology_gap>;
+DEFINE FIELD IF NOT EXISTS gap_key ON TABLE ontology_gap_status TYPE string;
+DEFINE FIELD IF NOT EXISTS status ON TABLE ontology_gap_status TYPE string;
+DEFINE FIELD IF NOT EXISTS reason ON TABLE ontology_gap_status TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS review ON TABLE ontology_gap_status TYPE option<record<ontology_snapshot_review>>;
+DEFINE FIELD IF NOT EXISTS review_key ON TABLE ontology_gap_status TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS actor ON TABLE ontology_gap_status TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS disposition ON TABLE ontology_gap_status TYPE string;
+DEFINE FIELD IF NOT EXISTS snapshot_key ON TABLE ontology_gap_status TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS details ON TABLE ontology_gap_status TYPE option<object>;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_gap_status TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_gap_status TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_gap_status_key ON TABLE ontology_gap_status FIELDS corpus, status_key UNIQUE;
+DEFINE INDEX IF NOT EXISTS ontology_gap_status_gap ON TABLE ontology_gap_status FIELDS gap;
+
+-- --------------------------------------------------------------------------
+-- Existing rows get the review defaults
+--
+-- `DEFINE FIELD ... DEFAULT` applies to new writes only, so a snapshot staged
+-- before this migration reads back a NONE `review_version`, and a filtered
+-- compare-and-set on it would match nothing even when the reviewer's expected
+-- version is right. The backfill is an unconditional update with `OR`, which
+-- keeps an existing value and fills a missing one; it runs on every existing
+-- snapshot row, so the review version always has a number to compare.
+
+UPDATE ontology_snapshot SET review_version = review_version OR 0;
+UPDATE ontology_snapshot SET review_state = review_state OR 'pending';
