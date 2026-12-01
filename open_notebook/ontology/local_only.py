@@ -17,6 +17,18 @@ _MODALITY_SUFFIXES = {
     "text_to_speech": "TTS",
 }
 
+# Azure's own config key per modality is ``endpoint_<modality>``, which is
+# ``Credential.to_esperanto_config()``'s form for the modality-specific fields;
+# only ``endpoint_embedding`` happens to coincide with our spelling. Its clients
+# also read the generic ``endpoint`` and ``AZURE_OPENAI_ENDPOINT``, so both are
+# candidates after the modality-specific one.
+_AZURE_ENDPOINT_KEYS = {
+    "language": ("endpoint_llm",),
+    "embedding": ("endpoint_embedding",),
+    "speech_to_text": ("endpoint_stt",),
+    "text_to_speech": ("endpoint_tts",),
+}
+
 # What each provider reads from the environment, in precedence order, for the
 # endpoints a client is built with. Esperanto resolves endpoints from these
 # variables; ``config`` values set from a credential or a caller win over them.
@@ -50,28 +62,47 @@ def _provider_name(provider: str) -> str:
     return provider.lower().replace("-", "_")
 
 
-def _configured_url(config: dict, modality: str | None) -> str | None:
-    """The endpoint a credential or caller pinned, in Esperanto's order.
+def _first_url(config: dict, keys: tuple[str, ...]) -> str | None:
+    for key in keys:
+        value = config.get(key)
+        if value:
+            return str(value)
+    return None
+
+
+def _configured_url(provider: str, config: dict, modality: str | None) -> str | None:
+    """The endpoint a credential or caller pinned, in the client's own order.
 
     ``base_url`` is the credential form nearly every provider uses; a caller's
     ``endpoint`` wins over it because that is what Open Notebook's own model
     resolvers pass. Modality-specific keys are read first for hosts that expose
     one endpoint per modality.
     """
-    keys: list[str] = []
-    if modality is not None:
-        keys.extend(
-            (
-                f"endpoint_{modality}",
-                f"base_url_{_MODALITY_SUFFIXES[modality].lower()}",
-            )
+    if modality is None:
+        return _first_url(config, ("endpoint", "base_url"))
+    if provider == "azure":
+        # ``endpoint`` is no caller override for Azure: the credential emits it
+        # as a copy of ``base_url``. Judging that copy first would hide the
+        # modality-specific endpoint, which wins in the client; a copy is
+        # judged by the same ``base_url``, so the endpoint judged is unchanged.
+        generic = (
+            "base_url"
+            if config.get("endpoint") == config.get("base_url")
+            else "endpoint"
         )
-    keys.extend(("endpoint", "base_url"))
-    for key in keys:
-        value = config.get(key)
-        if value:
-            return str(value)
-    return None
+        return _first_url(
+            config,
+            _AZURE_ENDPOINT_KEYS[modality] + (generic, "base_url", "azure_endpoint"),
+        )
+    return _first_url(
+        config,
+        (
+            f"endpoint_{modality}",
+            f"base_url_{_MODALITY_SUFFIXES[modality].lower()}",
+            "endpoint",
+            "base_url",
+        ),
+    )
 
 
 def _effective_model_url(
@@ -84,7 +115,7 @@ def _effective_model_url(
     an empty result must fail closed rather than pass.
     """
     provider = _provider_name(provider)
-    configured = _configured_url(config, modality)
+    configured = _configured_url(provider, config, modality)
     if provider == "ollama":
         return (
             configured

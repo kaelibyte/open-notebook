@@ -93,6 +93,8 @@ An approved endpoint is an absolute `http` or `https` URL without credentials, q
 
 A provider's name never decides. A model, credential and management endpoint are allowed only when the endpoint the client will actually call resolves into the allowlist for that role. The resolved endpoint comes from the credential or request first, then the provider's own variables (for example `OPENAI_BASE_URL`, `MISTRAL_BASE_URL` or `AZURE_OPENAI_ENDPOINT`). A provider with no configured endpoint is rejected, because its client would fall back to a public service. Vertex is never allowed, since its clients take no configurable endpoint. A stale higher-precedence variable is still judged, for example a hosted `OLLAMA_BASE_URL` overriding a local `OLLAMA_API_BASE`.
 
+Azure is resolved the way an Azure credential stores it: a modality-specific endpoint comes from `endpoint_llm`, `endpoint_embedding`, `endpoint_stt` or `endpoint_tts` (the `AZURE_OPENAI_ENDPOINT_LLM`, `_EMBEDDING`, `_STT` and `_TTS` variables), and the generic `endpoint` / `AZURE_OPENAI_ENDPOINT` is the fallback. So a credential with only an approved `endpoint_llm` is admitted, and the policy judges that endpoint rather than a generic one.
+
 ### Parsers
 
 In ontology mode:

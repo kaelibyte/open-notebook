@@ -49,32 +49,37 @@ def _wait_for_source(
 
 
 def _create_credential(
-    client: httpx.Client, name: str, base_url: str, modalities: list[str]
+    client: httpx.Client,
+    name: str,
+    base_url: str,
+    modalities: list[str],
+    provider: str = "openai_compatible",
+    **extra: object,
 ) -> str:
-    return _expect(
-        client.post(
-            "/api/credentials",
-            json={
-                "name": name,
-                "provider": "openai_compatible",
-                "modalities": modalities,
-                "api_key": "synthetic-local-key",
-                "base_url": base_url,
-            },
-        ),
-        201,
-    )["id"]
+    body: dict = {
+        "name": name,
+        "provider": provider,
+        "modalities": modalities,
+        "api_key": "synthetic-local-key",
+        "base_url": base_url,
+    }
+    body.update(extra)
+    return _expect(client.post("/api/credentials", json=body), 201)["id"]
 
 
 def _create_model(
-    client: httpx.Client, name: str, model_type: str, credential: str
+    client: httpx.Client,
+    name: str,
+    model_type: str,
+    credential: str,
+    provider: str = "openai_compatible",
 ) -> str:
     return _expect(
         client.post(
             "/api/models",
             json={
                 "name": name,
-                "provider": "openai_compatible",
+                "provider": provider,
                 "type": model_type,
                 "credential": credential,
             },
@@ -245,8 +250,60 @@ def test_real_api_rejects_unapproved_model_before_any_request(
         },
     )
     assert response.status_code == 422, response.text
-    assert "approved local" in response.json()["detail"]
+    assert "not in the role allowlist" in response.json()["detail"]
     assert len(ontology_stack.fixture_hits("unapproved")) == before
+
+
+def test_real_api_admits_an_azure_credential_by_its_modality_endpoint(
+    runtime_seed: dict, api_client: httpx.Client, ontology_stack: OntologyStack
+):
+    """The endpoint an Azure credential carries along wins over the copy.
+
+    An Azure credential with a modality-specific endpoint has its clients call
+    that one, so the guard must judge it rather than the generic endpoint the
+    credential also carries. Both cases are decided before any request, so the
+    fixture services see no traffic from the unapproved volume.
+    """
+    approved = _create_credential(
+        api_client,
+        "Azure approved volume",
+        "http://model:11434",
+        ["language"],
+        provider="azure",
+        endpoint="http://unapproved:18080/v1",
+        endpoint_llm="http://model:11434",
+    )
+    denied = _create_credential(
+        api_client,
+        "Azure unapproved volume",
+        "http://model:11434",
+        ["language"],
+        provider="azure",
+        endpoint="http://unapproved:18080/v1",
+        endpoint_llm="http://unapproved:18080/v1",
+    )
+    approved_model = _create_model(
+        api_client, "azure-approved-language", "language", approved, provider="azure"
+    )
+    denied_model = _create_model(
+        api_client, "azure-denied-language", "language", denied, provider="azure"
+    )
+    body = {
+        "question": "Must not run",
+        "strategy_model": denied_model,
+        "answer_model": runtime_seed["language_model"],
+        "final_answer_model": runtime_seed["language_model"],
+    }
+    before = len(ontology_stack.fixture_hits("unapproved"))
+    response = api_client.post("/api/search/ask/simple", json=body)
+    assert response.status_code == 422, response.text
+    assert "not in the role allowlist" in response.json()["detail"]
+    assert len(ontology_stack.fixture_hits("unapproved")) == before
+
+    # The approved modality endpoint passes the guard. Like the probe above,
+    # it is only reached through the guard, so no request is asserted on.
+    body["strategy_model"] = approved_model
+    api_client.post("/api/search/ask/simple", json=body)
 
 
 def test_real_worker_generates_podcast_with_local_models(

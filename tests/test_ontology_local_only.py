@@ -82,6 +82,69 @@ def test_vertex_cannot_be_allowlisted_because_it_takes_no_endpoint():
         )
 
 
+def _clear_azure_endpoint_env(monkeypatch):
+    for suffix in ("", "_LLM", "_EMBEDDING", "_STT", "_TTS"):
+        monkeypatch.delenv(f"AZURE_OPENAI_ENDPOINT{suffix}", raising=False)
+
+
+@pytest.mark.parametrize(
+    ("modality", "key"),
+    [
+        ("language", "endpoint_llm"),
+        ("embedding", "endpoint_embedding"),
+        ("speech_to_text", "endpoint_stt"),
+        ("text_to_speech", "endpoint_tts"),
+    ],
+)
+def test_azure_modality_endpoint_keys_use_the_credential_form(
+    monkeypatch, modality, key
+):
+    """Credentials emit ``endpoint_llm``/``endpoint_stt``, not ``endpoint_<modality>``."""
+    _clear_azure_endpoint_env(monkeypatch)
+    settings = _settings(
+        model=("http://model.local/v1",), embedding=("http://embedding.local/v1",)
+    )
+    approved, denied = "http://embedding.local/v1", "http://model.local/v1"
+    if modality != "embedding":
+        approved, denied = denied, approved
+
+    guard_resolved_model("azure", modality, {key: approved}, settings)
+    with pytest.raises(ConfigurationError, match="not in the role allowlist"):
+        guard_resolved_model("azure", modality, {key: denied}, settings)
+
+
+def test_azure_modality_key_wins_over_the_generic_endpoint(monkeypatch):
+    _clear_azure_endpoint_env(monkeypatch)
+    with pytest.raises(ConfigurationError, match="not in the role allowlist"):
+        guard_resolved_model(
+            "azure",
+            "language",
+            {
+                "endpoint": "http://model.local/v1",
+                "endpoint_llm": "https://hosted.example",
+            },
+            _settings(model=("http://model.local/v1",)),
+        )
+
+
+def test_azure_generic_endpoint_is_the_fallback(monkeypatch):
+    _clear_azure_endpoint_env(monkeypatch)
+    guard_resolved_model(
+        "azure",
+        "language",
+        {"endpoint": "http://model.local/v1"},
+        _settings(model=("http://model.local/v1",)),
+    )
+
+
+def test_azure_credential_without_an_endpoint_fails_closed(monkeypatch):
+    _clear_azure_endpoint_env(monkeypatch)
+    with pytest.raises(ConfigurationError, match="no configured endpoint"):
+        guard_resolved_model(
+            "azure", "language", {}, _settings(model=("http://model.local/v1",))
+        )
+
+
 @pytest.mark.parametrize(
     ("provider", "modality", "config", "settings"),
     [
