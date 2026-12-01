@@ -62,6 +62,28 @@ ENV TIKTOKEN_CACHE_DIR=/app/tiktoken-cache
 RUN mkdir -p /app/tiktoken-cache && \
     .venv/bin/python -c "import tiktoken; tiktoken.get_encoding('o200k_base')"
 
+# Bake marker-pdf (the local PDF engine) into the image when asked.
+# --build-arg OPEN_NOTEBOOK_ENABLE_MARKER=true installs it once, here, into
+# this venv, so the package ships with every container started from the image:
+# no first boot spends minutes installing it into a venv the image will not
+# keep. Without the argument the image stays as lean as before and the
+# entrypoint's startup install remains the only path.
+# Pinned to the 2.2.x line the adapter calls (PdfConverter, create_model_dict,
+# text_from_rendered). Model weights are not baked in: they download on the
+# first extraction into XDG_CACHE_HOME/datalab on the volume. The package is
+# large (~380 MB of wheels), which is why this is a build but not a runtime
+# default; the build fails loudly when the install does, so an image never
+# claims the engine without it.
+ARG OPEN_NOTEBOOK_ENABLE_MARKER=false
+RUN if [ "$OPEN_NOTEBOOK_ENABLE_MARKER" = "true" ]; then \
+      uv pip install --python .venv/bin/python "marker-pdf>=2.2.1,<2.3" \
+      && .venv/bin/python -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('marker') else 1)" \
+      && .venv/bin/python -c "import importlib.metadata as m; print('marker-pdf', m.version('marker-pdf'))" \
+      && touch /app/.marker-baked; \
+    else \
+      echo "marker-pdf NOT baked in (build arg OPEN_NOTEBOOK_ENABLE_MARKER is not true)"; \
+    fi
+
 # Stage 3: SurrealDB binary (pinned to v2 to match docker-compose.yml; used by the single target only)
 FROM surrealdb/surrealdb:v2 AS surreal-binary
 

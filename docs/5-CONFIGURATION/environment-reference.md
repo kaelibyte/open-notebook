@@ -237,6 +237,7 @@ Off by default to keep the image small. When set to `true`, the container instal
 
 | Variable | Default | Read by | Description |
 |----------|---------|---------|-------------|
+| `OPEN_NOTEBOOK_ENABLE_MARKER` | `false` | Container | Install marker-pdf on first start: enables the `marker` PDF engine. Also a **build** argument of the same name: `docker build --build-arg OPEN_NOTEBOOK_ENABLE_MARKER=true .` bakes it into the image instead, so every container has it from its first boot (~380 MB, no torch) |
 | `OPEN_NOTEBOOK_ENABLE_DOCLING` | `false` | Container | Install Docling: enables the `docling` document engine, OCR and image sources. Large download |
 | `OPEN_NOTEBOOK_ENABLE_CRAWL4AI` | `false` | Container | Install local Crawl4AI and a Chromium browser: enables the `crawl4ai` URL engine. Not needed when `CRAWL4AI_API_URL` is set |
 
