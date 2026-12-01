@@ -178,3 +178,78 @@ def test_ollama_and_omlx_accept_their_own_paths_on_an_approved_origin():
     assert not settings.allows_provider_endpoint(
         "ollama", "model", "http://other:11434/api/chat"
     )
+
+
+def test_import_root_is_resolved_once(monkeypatch: pytest.MonkeyPatch, tmp_path):
+    collection = tmp_path / "collection"
+    collection.mkdir()
+    monkeypatch.setenv("OPEN_NOTEBOOK_ONTOLOGY_IMPORT_ROOT", str(collection))
+    reset_ontology_settings()
+
+    settings = get_ontology_settings()
+    assert settings.config_valid is True
+    assert settings.import_root == collection.resolve()
+
+
+def test_a_relative_or_missing_import_root_is_a_configuration_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+):
+    monkeypatch.setenv("OPEN_NOTEBOOK_ONTOLOGY_IMPORT_ROOT", "relative/dir")
+    reset_ontology_settings()
+    assert get_ontology_settings().config_errors == ("import_root",)
+
+    monkeypatch.setenv("OPEN_NOTEBOOK_ONTOLOGY_IMPORT_ROOT", str(tmp_path / "absent"))
+    reset_ontology_settings()
+    settings = get_ontology_settings()
+    assert settings.import_root is None
+    assert "import_root" in settings.config_errors
+
+
+def test_an_office_converter_must_be_an_executable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+):
+    reset_ontology_settings()
+    assert get_ontology_settings().office_converter is None
+
+    absent = tmp_path / "no-such-converter"
+    monkeypatch.setenv("OPEN_NOTEBOOK_ONTOLOGY_OFFICE_CONVERTER", str(absent))
+    reset_ontology_settings()
+    settings = get_ontology_settings()
+    assert settings.office_converter is None
+    assert "office_converter" in settings.config_errors
+
+    usable = tmp_path / "soffice"
+    usable.write_text("#!/bin/sh\nexit 0\n")
+    usable.chmod(0o755)
+    monkeypatch.setenv("OPEN_NOTEBOOK_ONTOLOGY_OFFICE_CONVERTER", str(usable))
+    reset_ontology_settings()
+    settings = get_ontology_settings()
+    assert settings.office_converter == str(usable)
+    assert settings.config_valid is True
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("auto", "auto"),
+        ("VISION", "vision"),
+        ("tesseract", "tesseract"),
+        ("none", "none"),
+    ],
+)
+def test_ocr_engine_values(monkeypatch: pytest.MonkeyPatch, value: str, expected: str):
+    monkeypatch.setenv("OPEN_NOTEBOOK_ONTOLOGY_OCR_ENGINE", value)
+    reset_ontology_settings()
+    settings = get_ontology_settings()
+    assert settings.ocr_engine == expected
+    assert settings.config_valid is True
+
+
+def test_an_unknown_ocr_engine_is_recorded_not_guessed(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("OPEN_NOTEBOOK_ONTOLOGY_OCR_ENGINE", "magic")
+    reset_ontology_settings()
+    settings = get_ontology_settings()
+    assert settings.ocr_engine == "auto"
+    assert settings.config_errors == ("ocr_engine",)

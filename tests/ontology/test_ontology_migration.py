@@ -1,9 +1,10 @@
-"""Migration 29 adds the ontology schema without touching existing data.
+"""Migrations 29 and 30 add the ontology schema without touching existing data.
 
-The migration is additive: an existing notebook database must keep every
+Both migrations are additive: an existing notebook database must keep every
 notebook, source and reference across an up/down cycle, and the ontology
 tables must disappear cleanly on the way down so the same database can be
-migrated again.
+migrated again. Each step is checked on its own, so a rollback of the step that
+added import jobs leaves the ontology schema from step 29 in place.
 """
 
 from __future__ import annotations
@@ -48,7 +49,20 @@ async def _tables() -> set[str]:
 def test_migration_adds_and_removes_the_ontology_schema() -> None:
     dbsupport.migrate()
     dbsupport.seed_notebooks_and_sources()
+    assert dbsupport.run(_version()) == 30
+
+    tables = dbsupport.run(_tables())
+    assert "ontology_import_job" in tables
+    import_sql = (MIGRATIONS / "30.surrealql").read_text().lower()
+    assert "ontology_import_job" in import_sql
+    assert "schemafull" in import_sql and "permissions none" in import_sql
+    # A rollback removes the import job table only: the snapshot schema stays.
+    dbsupport.run(_migrate_down())
     assert dbsupport.run(_version()) == 29
+    assert "ontology_import_job" not in dbsupport.run(_tables())
+    assert "ontology_snapshot" in dbsupport.run(_tables())
+    dbsupport.run(_migrate_up())
+    assert dbsupport.run(_version()) == 30
 
     tables = dbsupport.run(_tables())
     ontology_tables = [table for table in ALL_TABLES if table.startswith("ontology_")]
@@ -65,6 +79,7 @@ def test_migration_adds_and_removes_the_ontology_schema() -> None:
     assert all("permissions none" in line for line in defined)
 
     dbsupport.run(_migrate_down())
+    dbsupport.run(_migrate_down())
     assert dbsupport.run(_version()) == 28
     tables = dbsupport.run(_tables())
     for table in ontology_tables:
@@ -77,7 +92,8 @@ def test_migration_adds_and_removes_the_ontology_schema() -> None:
 
     # Migrating again restores the schema in the same database.
     dbsupport.run(_migrate_up())
-    assert dbsupport.run(_version()) == 29
+    dbsupport.run(_migrate_up())
+    assert dbsupport.run(_version()) == 30
     tables = dbsupport.run(_tables())
     for table in ontology_tables:
         assert table in tables, table

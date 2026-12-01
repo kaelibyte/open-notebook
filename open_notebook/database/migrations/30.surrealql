@@ -1,0 +1,36 @@
+-- Migration 30: ontology import job records (issue #19, step 3/9)
+--
+-- One row per import attempt, including dry runs. It holds what the operator
+-- asked for (corpus, manifest digest, expected snapshot, notebook keys, the
+-- server-derived operator) and what happened (status, counts distinct for
+-- documents and for manifest references), plus the report as JSON text.
+--
+-- Additive only: it creates one table and touches nothing that exists before
+-- it. No file path, OCR scratch directory or converter path is stored: the
+-- report names manifest keys and record ids only.
+
+DEFINE TABLE IF NOT EXISTS ontology_import_job SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_import_job TYPE string;
+DEFINE FIELD IF NOT EXISTS job_id ON TABLE ontology_import_job TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_import_job TYPE option<record<ontology_corpus>>;
+DEFINE FIELD IF NOT EXISTS corpus_key ON TABLE ontology_import_job TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS operator_id ON TABLE ontology_import_job TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS manifest_sha256 ON TABLE ontology_import_job TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS manifest_key ON TABLE ontology_import_job TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS expected_snapshot ON TABLE ontology_import_job TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS notebook_keys ON TABLE ontology_import_job TYPE array<string> DEFAULT [];
+DEFINE FIELD IF NOT EXISTS status ON TABLE ontology_import_job TYPE string DEFAULT 'queued';
+DEFINE FIELD IF NOT EXISTS dry_run ON TABLE ontology_import_job TYPE bool DEFAULT false;
+DEFINE FIELD IF NOT EXISTS command_id ON TABLE ontology_import_job TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS note ON TABLE ontology_import_job TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS item_count ON TABLE ontology_import_job TYPE int DEFAULT 0;
+DEFINE FIELD IF NOT EXISTS document_count ON TABLE ontology_import_job TYPE int DEFAULT 0;
+DEFINE FIELD IF NOT EXISTS reference_count ON TABLE ontology_import_job TYPE int DEFAULT 0;
+DEFINE FIELD IF NOT EXISTS report ON TABLE ontology_import_job TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS started_at ON TABLE ontology_import_job TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS finished_at ON TABLE ontology_import_job TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_import_job TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_import_job TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_import_job_job_id ON TABLE ontology_import_job FIELDS job_id UNIQUE;
+DEFINE INDEX IF NOT EXISTS ontology_import_job_corpus ON TABLE ontology_import_job FIELDS corpus, status;
+DEFINE INDEX IF NOT EXISTS ontology_import_job_command ON TABLE ontology_import_job FIELDS command_id;

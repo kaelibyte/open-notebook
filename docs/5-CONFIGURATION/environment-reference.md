@@ -60,7 +60,7 @@ Variables read by the frontend (`API_URL`, `INTERNAL_API_URL`, `NEXT_PUBLIC_*`, 
 
 ## Ontology mode (opt-in)
 
-These variables activate an opt-in Requirements capability for a protected local deployment. The feature is absent unless `OPEN_NOTEBOOK_ONTOLOGY_ENABLED` is a true value **and** `OPEN_NOTEBOOK_PASSWORD` (or its `_FILE` variant) is set. See [Ontology mode](ontology.md) for activation, operator authentication, readiness, deployment and troubleshooting.
+These variables activate an opt-in Requirements capability for a protected local deployment. The feature is absent unless `OPEN_NOTEBOOK_ONTOLOGY_ENABLED` is a true value **and** `OPEN_NOTEBOOK_PASSWORD` (or its `_FILE` variant) is set. See [Ontology mode](ontology.md) for activation, operator authentication, readiness, imports, deployment and troubleshooting.
 
 | Variable | Default | Read by | Description |
 |----------|---------|---------|-------------|
@@ -75,8 +75,16 @@ These variables activate an opt-in Requirements capability for a protected local
 | `OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_SHA256` | none | API + Worker | Expected SHA-256 of that exact file. Required for publication readiness; a mismatch fails the digest check |
 | `OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_VERSION` | none | API + Worker | Optional expected version, for example `2.1.0`. When set, the executable's reported version must match |
 | `OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_SCRATCH_ROOT` | `./data/ontology/verifier-runs` | API + Worker | Parent for fresh, private per-run verifier directories. Runs are disposable and never the source of record |
+| `OPEN_NOTEBOOK_ONTOLOGY_IMPORT_ROOT` | none | API + Worker | Absolute path to the read-only directory that holds the collections. Every manifest key is resolved inside it, and a key that resolves outside it (including through a symlink) is reported as `unresolved`. Required for imports; a relative path or a missing directory is a `config_valid` failure |
+| `OPEN_NOTEBOOK_ONTOLOGY_OFFICE_CONVERTER` | none | API + Worker | The local converter for legacy `.doc` and `.rtf` files, normally a LibreOffice `soffice` binary. Without it those files are reported as `unsupported` with the variable to set. The executable is resolved once at configuration time |
+| `OPEN_NOTEBOOK_ONTOLOGY_OFFICE_CONVERTER_ARGS` | none | API + Worker | Space-separated leading arguments for the converter. Leave unset for LibreOffice, whose documented `--headless --norestore --convert-to docx --outdir` arguments are used |
+| `OPEN_NOTEBOOK_ONTOLOGY_OFFICE_CONVERTER_TIMEOUT_SECONDS` | `120` | Worker | How long one conversion may take before the item fails as `converter_failed` |
+| `OPEN_NOTEBOOK_ONTOLOGY_OCR_ENGINE` | `auto` | Worker | `vision` (Apple Vision framework, macOS), `tesseract` (a local binary), `auto` (Vision, then Tesseract, then none) or `none`. OCR runs only for a PDF page with no text layer. Selecting an engine that is not installed fails the import before any page is read |
+| `OPEN_NOTEBOOK_ONTOLOGY_OCR_LANGUAGES` | none | Worker | Comma-separated recognition languages passed to the OCR engine. Vision detects the language of each page, which keeps a bilingual page in both languages |
+| `OPEN_NOTEBOOK_ONTOLOGY_OCR_MIN_CHARS` | `32` | Worker | Characters of text layer a page needs before OCR is skipped. A page below this is reported, never silently replaced |
+| `OPEN_NOTEBOOK_ONTOLOGY_OCR_DPI` | `200` | Worker | Resolution a page is rendered at before OCR |
 
-The three endpoint lists are roles, not synonyms. A model origin does not authorize embedding or parser traffic. The API and worker read the same variables, so there is no separate worker allowlist to drift.
+The three endpoint lists are roles, not synonyms. A model origin does not authorize embedding or parser traffic. The API and worker read the same variables, so there is no separate worker allowlist to drift. The list is judged against the endpoint each client actually calls, not against the provider's name (see [Ontology mode](ontology.md#local-only-processing)). Hosted models for ontology retrieval and Ask, and the deployment profile that would allow them with scoped inputs, are pending under #23.
 
 ---
 

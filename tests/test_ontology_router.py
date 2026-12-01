@@ -1,3 +1,4 @@
+import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -6,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from api.auth import PasswordAuthMiddleware
 from api.routers.ontology import include_ontology_router
+from open_notebook.exceptions import ConfigurationError, InvalidInputError
 from open_notebook.ontology.config import reset_ontology_settings
 from open_notebook.ontology.readiness import OntologyReadiness
 
@@ -24,6 +26,12 @@ def clean_environment(monkeypatch: pytest.MonkeyPatch):
     reset_ontology_settings()
     yield
     reset_ontology_settings()
+
+
+async def _invalid_input(_request, error):
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse(status_code=400, content={"detail": str(error)})
 
 
 def _build_app(monkeypatch: pytest.MonkeyPatch, *, enabled=True, password=APP_PASSWORD):
@@ -156,8 +164,13 @@ def test_import_is_503_before_operator_check_when_not_ready(monkeypatch):
     assert "parser_runtime" in response.json()["detail"]
 
 
-def test_registered_operator_credential_is_required(monkeypatch):
+def test_registered_operator_credential_is_required(monkeypatch, tmp_path):
     client, _ = _build_app(monkeypatch)
+    monkeypatch.setenv("OPEN_NOTEBOOK_ONTOLOGY_IMPORT_ROOT", str(tmp_path))
+    reset_ontology_settings()
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({"corpus": "c", "items": [{"key": "a.pdf"}]})
+    )
     with patch(
         "api.routers.ontology.evaluate_readiness",
         new=AsyncMock(return_value=_ready()),
@@ -183,9 +196,127 @@ def test_registered_operator_credential_is_required(monkeypatch):
 
     assert bearer_only.status_code == 403
     assert wrong_token.status_code == 403
-    assert valid.status_code == 501
-    assert valid.json()["operator_id"] == "engineer-7"
+    # A valid operator reaches the body validation, not the authentication.
+    assert valid.status_code == 422
     assert OPERATOR_TOKEN not in valid.text
+
+
+def test_import_requires_a_manifest_key_and_a_configured_root(monkeypatch, tmp_path):
+    client, _ = _build_app(monkeypatch)
+    headers = {
+        "Authorization": f"Bearer {APP_PASSWORD}",
+        "X-Open-Notebook-Operator-Token": OPERATOR_TOKEN,
+    }
+    # A configuration failure is a typed error: on the real app it is 422, and
+    # a bare test app without the handler re-raises it here.
+    with patch(
+        "api.routers.ontology.evaluate_readiness",
+        new=AsyncMock(return_value=_ready()),
+    ):
+        with pytest.raises(ConfigurationError):
+            client.post(
+                "/api/ontology/imports",
+                headers=headers,
+                json={
+                    "manifest_key": "manifest.json",
+                    "corpus": "c",
+                    "notebook_ids": ["n"],
+                },
+            )
+
+    monkeypatch.setenv("OPEN_NOTEBOOK_ONTOLOGY_IMPORT_ROOT", str(tmp_path))
+    reset_ontology_settings()
+    # A typed validation error is only answered as JSON by the app's handlers,
+    # which this test app does not install.
+    app = FastAPI()
+    app.add_exception_handler(InvalidInputError, _invalid_input)
+    app.add_middleware(
+        PasswordAuthMiddleware,
+        excluded_paths=["/health", "/docs", "/openapi.json"],
+    )
+    include_ontology_router(app)
+    client = TestClient(app)
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({"corpus": "c", "items": [{"key": "a.pdf"}]})
+    )
+    with patch(
+        "api.routers.ontology.evaluate_readiness",
+        new=AsyncMock(return_value=_ready()),
+    ):
+        missing = client.post(
+            "/api/ontology/imports",
+            headers=headers,
+            json={"corpus": "c", "notebook_ids": ["notebook:1"]},
+        )
+        escapes = client.post(
+            "/api/ontology/imports",
+            headers=headers,
+            json={
+                "manifest_key": "../manifest.json",
+                "corpus": "c",
+                "notebook_ids": ["notebook:1"],
+            },
+        )
+        injected_operator = client.post(
+            "/api/ontology/imports",
+            headers=headers,
+            json={
+                "manifest_key": "manifest.json",
+                "corpus": "c",
+                "notebook_ids": ["notebook:1"],
+                "operator_id": "someone-else",
+            },
+        )
+        injected_root = client.post(
+            "/api/ontology/imports",
+            headers=headers,
+            json={
+                "manifest_key": "manifest.json",
+                "corpus": "c",
+                "notebook_ids": ["notebook:1"],
+                "root": "/",
+            },
+        )
+    for response in (missing, escapes, injected_operator, injected_root):
+        assert response.status_code == 400, response.text
+    assert "operator_id" in injected_operator.text
+    assert "root" in injected_root.text
+
+
+def test_an_unknown_import_job_is_404(monkeypatch):
+    client, _ = _build_app(monkeypatch)
+    with patch(
+        "api.routers.ontology.importer.get_job", new=AsyncMock(return_value=None)
+    ):
+        response = client.get(
+            "/api/ontology/imports/unknown",
+            headers={"Authorization": f"Bearer {APP_PASSWORD}"},
+        )
+    assert response.status_code == 404
+
+
+def test_an_import_job_is_readable_after_it_runs(monkeypatch):
+    client, _ = _build_app(monkeypatch)
+    job = {
+        "job_id": "abc",
+        "status": "succeeded",
+        "dry_run": False,
+        "corpus": "ontology_corpus:c",
+        "command_id": None,
+        "document_count": 2,
+        "reference_count": 5,
+        "report": {"counts": {"created": 2}},
+    }
+    with patch(
+        "api.routers.ontology.importer.get_job", new=AsyncMock(return_value=job)
+    ):
+        response = client.get(
+            "/api/ontology/imports/abc",
+            headers={"Authorization": f"Bearer {APP_PASSWORD}"},
+        )
+    assert response.status_code == 200
+    assert response.json()["document_count"] == 2
+    assert response.json()["reference_count"] == 5
 
 
 def test_operator_endpoint_returns_configured_identity_and_safe_pin(monkeypatch):

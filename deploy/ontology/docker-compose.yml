@@ -26,6 +26,11 @@ x-app-environment: &app-environment
   OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_SCRATCH_ROOT: /app/data/ontology/verifier-runs
   OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_SHA256: ${ONTOLOGY_VERIFIER_SHA256:?set ONTOLOGY_VERIFIER_SHA256}
   OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_VERSION: "2.1.0"
+  # Imports read a JSON manifest and the files it names from this read-only
+  # root (#19). Set the same path on the api and worker services; everything
+  # inside it is parsed locally. A scanned PDF additionally needs an OCR
+  # engine, and legacy DOC/RTF needs OPEN_NOTEBOOK_ONTOLOGY_OFFICE_CONVERTER.
+  OPEN_NOTEBOOK_ONTOLOGY_IMPORT_ROOT: ${ONTOLOGY_IMPORT_ROOT:-/app/import-root}
   OPEN_ONTOLOGIES_STORAGE_MODE: memory
   SURREAL_DATABASE: open_notebook
   SURREAL_NAMESPACE: open_notebook
@@ -34,6 +39,12 @@ x-app-environment: &app-environment
   TIKTOKEN_CACHE_DIR: /app/tiktoken-cache
   TRANSFORMERS_OFFLINE: "1"
   UV_NO_SYNC: "1"
+
+x-import-root-mount: &import-root-mount
+  type: bind
+  source: ${ONTOLOGY_IMPORT_ROOT_HOST_PATH:-./import-root}
+  target: /app/import-root
+  read_only: true
 
 x-verifier-mount: &verifier-mount
   type: bind
@@ -126,6 +137,7 @@ services:
       - type: volume
         source: notebook-data
         target: /app/data
+      - *import-root-mount
       - *verifier-mount
 
   worker:
@@ -157,6 +169,7 @@ services:
       - type: volume
         source: notebook-data
         target: /app/data
+      - *import-root-mount
       - *verifier-mount
 
   frontend:

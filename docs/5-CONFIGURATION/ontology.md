@@ -2,7 +2,7 @@
 
 Ontology mode is an opt-in, protected installation profile. It is for controlled engineering evidence: drawings, supplier claims and requirement clauses that must not leave the machine. The feature is absent by default. Ordinary Source, Search, Ask, Chat, transformations and podcasts behave as before unless it is enabled.
 
-This page covers step 1 of the native ontology work: the feature gate, operator boundary, local-only processing policy, readiness, the pinned Open Ontologies verifier, and the protected deployment. Import, review and publication logic arrive in later steps; their routes exist now at their final paths but return `501`.
+This page covers steps 1 and 3 of the native ontology work: the feature gate, operator boundary, local-only processing policy, readiness, local file import with page-aware extraction, the pinned Open Ontologies verifier, and the protected deployment. Review and publication arrive in later steps; their routes exist now at their final paths but return `501`.
 
 ## What the gate controls
 
@@ -17,7 +17,7 @@ The app password remains the outer authentication gate for every route. Operator
 
 ## Operator authentication
 
-Operator mutations are `POST /api/ontology/imports`, `POST /api/ontology/reviews` and `POST /api/ontology/snapshots/{id}/publish`. They require both headers:
+Operator mutations are `POST /api/ontology/imports`, `POST /api/ontology/reviews` and `POST /api/ontology/snapshots/{id}/publish`. Each requires the operator identity and credential to be configured (an unconfigured operator is `503`), and then both headers:
 
 ```http
 Authorization: Bearer <app password>
@@ -75,11 +75,16 @@ Startup logs one warning listing the failing check IDs when the mode is enabled 
 | No or wrong app bearer | `401` |
 | Required readiness gate fails | `503` with the failing check IDs |
 | Readiness passes, operator header missing or wrong | `403` |
+| Import request is invalid (no manifest key, a key that leaves the root, an empty notebook list, a client-supplied operator or root) | `400` |
+| Named corpus, notebook or expected snapshot does not exist | `404` |
+| An import ran and its report is answered | `202` queued, or `200` for a dry run |
 | Valid operator on a placeholder write | `501` |
 
 ## Local-only processing
 
-The policy lives in `open_notebook/ontology/` and is shared by the API and worker. It applies to every flow that can read a source, not only the ontology routes. A guard runs before a client is constructed, so a hosted service is never contacted and the caller gets a typed `ConfigurationError` (`422` from the API, a failed job in the worker).
+The policy lives in `open_notebook/ontology/` and is shared by the API and worker. It applies to every flow that can read a source, not only the ontology routes. A guard runs before a client is constructed and judges the **effective endpoint** the client will call against a role-specific allowlist, so an unapproved endpoint is never contacted and the caller gets a typed `ConfigurationError` (`422` from the API, a failed job in the worker). The provider's name is not the test: a hosted-provider client pointed at an approved self-hosted endpoint is allowed, and a local provider whose client would reach a public service is not.
+
+Selecting a hosted model in ontology mode is therefore not rejected by name. It is rejected only when the endpoint that model's client resolves to is outside the allowlist. The protected Compose profile adds a second, independent layer: it removes external egress from the containers, so anything not on the internal network cannot be reached even if it were allowlisted. Whether a deployment may use a hosted model for ontology retrieval and Ask is an open policy question tracked in [#23](https://github.com/kaelibyte/open-notebook/issues/23); until it lands, treat hosted models as unsupported for ontology work and keep the protected profile's internal-only networks. Document parsing (below) and Open Ontologies verification stay local in every configuration.
 
 ### Endpoints
 
@@ -116,7 +121,199 @@ Podcast outline/transcript language models and every voice model are checked at 
 
 ### Ask
 
-Both Ask endpoints validate the request's three selected models and its effective embedding model before the graph or the streaming response starts. A valid local Ask therefore works even when import parsing and publication are unconfigured. An unrelated hosted default model does not block Ask; a hosted model actually selected by the request is rejected.
+Both Ask endpoints validate the request's three selected models and its effective embedding model before the graph or the streaming response starts, so an unapproved endpoint fails before any content is sent. An unrelated default model does not block a request that does not use it; the models the request actually selects are what the guard judges.
+
+`GET /api/ontology/readiness` reports `ask_models_local` and `ask_embedding_local` for the **configured defaults**, not for a particular request. Readiness is a hint; the request-time check is the authority. Hosted ontology Search and Ask, and the deployment profile that would allow them with scoped inputs, are pending under [#23](https://github.com/kaelibyte/open-notebook/issues/23).
+
+## Importing local files
+
+An import reads a JSON manifest inside the read-only import root
+(`OPEN_NOTEBOOK_ONTOLOGY_IMPORT_ROOT`) and turns each file into an ordinary,
+managed Source plus the ontology records a later snapshot cites. Parsing is
+local: PDF layout comes from `pdfplumber`, OCR from Apple Vision or a local
+Tesseract, DOCX structure from `python-docx`, and legacy DOC/RTF from the
+operator-approved LibreOffice converter. Nothing is uploaded.
+
+### The manifest
+
+The manifest is a file at the top of the import root. It names its corpus and
+its items; each item names a file by a relative key and, optionally, the
+collection it belongs to, a label, an expected SHA-256 and a reference the
+operator uses to find it.
+
+```json
+{
+  "version": "racn-manifest-1",
+  "corpus": "coolant-hose",
+  "label": "Coolant hose collection",
+  "items": [
+    {"key": "customer/CES 25025 Rev 001.pdf", "collection": "customer",
+     "label": "Hose, plastic coolant resistant"},
+    {"key": "internal/GMW15468.pdf", "collection": "internal"},
+    {"key": "supplier/annex.docx", "collection": "supplier", "sha256": "…"}
+  ]
+}
+```
+
+Keys are validated before they are resolved and again on the resolved form, so
+`..`, an absolute path, a reserved device name or a symlink that points out of
+the root is reported as `unresolved` rather than read.
+
+### Requesting an import
+
+```http
+POST /api/ontology/imports
+Authorization: Bearer <app password>
+X-Open-Notebook-Operator-Token: <operator credential>
+
+{
+  "manifest_key": "manifest.json",
+  "corpus": "ontology_corpus:…",
+  "notebook_ids": ["notebook:…"],
+  "expected_snapshot": null,
+  "dry_run": false
+}
+```
+
+The operator is always the server-configured identity, and the root always
+comes from the environment: a body that sets `operator_id` or `root` is
+rejected. `POST` answers `202` with the queued job, or `200` with the finished
+report when `dry_run` is true. `GET /api/ontology/imports/{job_id}` answers one
+job and `GET /api/ontology/imports?corpus=…` lists recent ones. A job reports
+document counts and manifest-reference counts separately:
+
+```json
+{
+  "job_id": "6f0c…", "status": "succeeded", "dry_run": false,
+  "document_count": 2, "reference_count": 2,
+  "report": {
+    "counts": {"created": 1, "reused": 1, "reextracted": 0,
+               "failed": 0, "skipped": 0},
+    "references": {"customer": 1, "internal": 1},
+    "inventory": {"counts": {"matched": 2, "unsupported": 0,
+                             "missing": 0, "unresolved": 0}},
+    "items": [{"key": "customer/CES 25025 Rev 001.pdf", "outcome": "created",
+               "source_id": "source:…", "segment_count": 84, "…": "…"}]
+  }
+}
+```
+
+A dry run classifies every item as **matched**, **unsupported**, **missing** or
+**unresolved**, and writes no Source, binding, asset or segment. The report
+names manifest keys and record ids only, never configured paths.
+
+### What the extract keeps
+
+Every segment keeps the document's original-language text (a bilingual page
+stays bilingual) and the locators a citation needs: the physical page, the
+printed page label when the page carries one, the clause number a paragraph
+belongs to (including multi-level numbers such as `4.2.1.1`), table, row and
+column labels, footnotes and figure references, and a bounding box. So that a
+citation opens the right place:
+
+- A running header, footer, repeated legal notice or page furniture is not
+  content and never becomes a segment. Only the page margins are furniture:
+  a requirement quoted again in the body of another page stays in both.
+- A decimal in running text (`0.8 mm`, `120.5 mm`) is a measurement, not a
+  clause; a number is a clause when it continues the document's numbering.
+- A merged table cell is recorded once and marked, never repeated as a value.
+- A page with no text layer is OCR'd when an engine is configured; OCR reads
+  only that page. A page that can be neither read nor OCR'd (or a mixed
+  document whose scanned page OCR cannot read) fails the item with the page
+  numbers and the reason: `ocr_unsupported` when no engine is configured,
+  `page_unreadable` when an engine returned nothing. A scan is never skipped
+  while the import reports success.
+- Glyphs the PDF gives no Unicode mapping for are dropped rather than stored
+  as `(cid:N)` placeholders.
+
+### Repeatability and integrity
+
+The same manifest over unchanged bytes produces the same identities: the
+Source, the asset version, the extraction and every segment keep their keys,
+and the second run reports the item as `reused` without parsing again. Changed
+bytes become a new asset version with a new Source and a new extraction; the
+earlier version and its Source are left as they were.
+
+Nothing reaches a snapshot on bad input. A truncated or empty extract fails
+its item before any record is staged. The file is hashed again after it is
+read; if it changed or disappeared in between, the item fails as `integrity`
+and no binding points at bytes that no longer exist. A document too large for
+one transaction is staged as several batches under one extraction, so size is
+never a reason to refuse a file. When an item does fail, the Source it had
+written is removed again, so a failed import never leaves a Source linked to a
+notebook with nothing behind it; a retry reuses a Source an interrupted
+attempt left and stages the missing records.
+
+A dry run is more than an inventory pass, but less than a full rehearsal:
+
+- It parses every matched file with the configured extractor, so a scanned
+  page nobody can read or a document without a text layer is reported as a
+  failed item with its reason instead of as `matched`.
+- It can reuse a stored extract its own earlier **import** produced, when the
+  file's bytes are unchanged. A file imported before with identical bytes is
+  not parsed again, so the dry run does not necessarily exercise the current
+  OCR engine or Office converter. Change the OCR or converter setting and you
+  need bytes the importer has not imported for the dry run to test them. A
+  dry run itself never writes an extract, so it does not make a later dry run
+  skip parsing.
+- It **does** persist the import job and its report. It creates, updates and
+  links no Source and stages no ontology record, binding, asset or segment,
+  and it publishes nothing.
+
+The Source holds the page-aware text and its provenance (`processing_info`).
+The generic source-parsing path is not run again for a file the importer
+handled: serving the file reuses the stored extract while its provenance still
+matches the file on disk.
+
+### What an imported Source contains, and what users can open
+
+An imported Source holds the extracted text and its locators; it is not a copy
+of the file.
+
+- **The original stays where the operator put it.** The collection directory
+  the import root points at is the only place the file lives. The import reads
+  it, writes nothing back, and does not copy it into `./data/uploads/`.
+- **`GET /api/sources/{id}/download` cannot serve it.** That route reads the
+  Source's stored file path under the uploads directory; an imported Source has
+  none, so `file_available` is `false` and the download is a `404`. Opening the
+  original is a deliberate operator step against the collection directory, not
+  a UI action.
+- **The page-aware text is served from the database.** The importer stores the
+  text and the segment locators on the Source's `processing_info`, and
+  `open_notebook/ontology/source_store.py` reads them back when their
+  provenance still matches the bytes. That helper has no production caller
+  yet: the generic source-processing path is not invoked for an imported Source
+  and nothing else asks for the stored extract, so today the text is read
+  directly from the Source record.
+- **Back up the collection directory with the database.** A snapshot's evidence
+  locators refer to source records and to the files they were read from, and
+  neither the file nor a copy of it lives in the database or the uploads
+  volume. Restoring the database without the collection leaves locators that
+  point at nothing.
+- **Navigation that depends on later steps.** The reviewed applicability
+  matrix, the exact evidence viewer that opens a page, clause or table cell,
+  and verified publication are deliverables of
+  [#16](https://github.com/kaelibyte/open-notebook/issues/16)'s later steps: the
+  evidence-free query and scope work is [#24](https://github.com/kaelibyte/open-notebook/issues/24),
+  and hosted retrieval and Ask are [#23](https://github.com/kaelibyte/open-notebook/issues/23).
+  Importing a collection into this release gives an operator the staged text
+  and locators; it does not yet give end users a UI that opens them.
+
+### Local OCR and Office support
+
+| Format | Support |
+|---|---|
+| PDF | Always, with the text layer; scanned pages need an OCR engine |
+| DOCX | Always (`python-docx`) |
+| DOC, RTF | Only with `OPEN_NOTEBOOK_ONTOLOGY_OFFICE_CONVERTER` set to a local LibreOffice |
+| TXT, MD, CSV | Read as UTF-8 text |
+
+On macOS, `OPEN_NOTEBOOK_ONTOLOGY_OCR_ENGINE=auto` uses the built-in Vision
+framework (the system `swiftc` compiles a small helper once into the scratch
+directory). On Linux, set `tesseract` and install the binary and language
+packs, or set `none` and import text-layer PDFs only. A scanned page with no
+engine, a legacy document with no converter and a spreadsheet are reported
+with the exact action that fixes them.
 
 ## Pinned Open Ontologies verifier
 
@@ -137,7 +334,24 @@ Mount the binary read-only into the API and worker containers at an absolute pat
 
 Preflight runs `--help`, a `status` call in a fresh data directory, and a small synthetic Turtle load/reason/stats batch in one process. A failed preflight is a readiness failure, not an API crash, so the operator can read which check failed.
 
+Preflight is a **startup capability check of the pinned binary**, not a verification of any snapshot. It fails below `publication_ready` until it passes, and it is cached for the process. No publication has run yet: the review and publish routes return `501`, and nothing in this release requires a verifier report or a reviewer's approval before a snapshot becomes active. Those publication controls — running Open Ontologies on a snapshot's export, recording its report, and refusing to publish without it and without reviewer approval — are the deliverable of [#21](https://github.com/kaelibyte/open-notebook/issues/21).
+
 Each run gets a new private directory under `OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_SCRATCH_ROOT`, a fresh store, `--no-connect`, and no reused data directory. The runner accepts only local batch verbs and paths beneath its own run directory; it refuses URLs, absolute paths and `..`. The verifier reads staged files and writes only its own output. SurrealDB remains the source of record, and a scratch path is never durable evidence. Publication steps in #21 copy closure exports and certificates into an artifact manifest before the run is closed.
+
+### The snapshot export is internal
+
+Every snapshot can be exported as Turtle (`base.ttl`, `candidate.ttl`,
+`shapes.ttl` and a manifest). That exporter is **internal**: it has no
+operator-authorized API route in this release. It is also not yet the
+release-review artifact: the candidate graph can include draft (unreviewed)
+assertions and extracted passage text, and it does not itself enforce the
+requested notebook scope. The reviewed export for release review must contain
+only reviewed assertions with stable evidence references, exclude document
+text and local paths, and enforce the requested scope. That gap belongs to the
+snapshot/export work of [#18](https://github.com/kaelibyte/open-notebook/issues/18)
+and is tracked as a follow-up in
+[#31](https://github.com/kaelibyte/open-notebook/issues/31); until it lands, do
+not treat an exported snapshot as a release record.
 
 ## Protected deployment
 
@@ -147,9 +361,9 @@ Do not add a second network to these containers. Network isolation is what stops
 
 ## Local storage and backup
 
-Ontology mode adds no database table in this step. Future snapshots remain in SurrealDB, and uploads and generated files stay under the existing `./data/` volume. Verifier scratch runs are disposable and excluded from backup.
+Ontology mode keeps everything in SurrealDB: the corpus, its snapshots, the records an import stages and one `ontology_import_job` row per import attempt (migration 30). The imported files themselves stay in the read-only collection directory the operator mounted; an import reads them and writes nothing back. OCR renders and converter output go to a private scratch directory that is deleted when the item finishes, and verifier scratch runs are disposable, so neither belongs in a backup.
 
-Back up the SurrealDB volume and `./data/uploads/` together; a snapshot's evidence locators refer to source records that must be restored with it. Keep secrets (`app_password`, `encryption_key`, `operator_token`) out of the backup archive, or encrypt the archive. Losing `OPEN_NOTEBOOK_ENCRYPTION_KEY` makes stored provider credentials unreadable.
+Back up the SurrealDB volume together with the collection directory; a snapshot's evidence locators refer to source records and the files they were read from, which must be restored together. The imported files are **not** copied into `./data/uploads/` and cannot be downloaded from the Source, so the collection directory in the operator's read-only mount is the only copy the backup has to include; a database backup alone restores the text and locators but not the originals. Keep secrets (`app_password`, `encryption_key`, `operator_token`) out of the backup archive, or encrypt the archive. Losing `OPEN_NOTEBOOK_ENCRYPTION_KEY` makes stored provider credentials unreadable.
 
 ## Troubleshooting
 
@@ -159,8 +373,18 @@ Back up the SurrealDB volume and `./data/uploads/` together; a snapshot's eviden
 
 **Writes return 403.** The operator header is missing, wrong, or the operator ID/credential is not configured. The app password is not the operator credential.
 
-**Model or parser calls fail with a configuration error.** The selected provider is hosted, it has no effective URL, or its URL is not in the matching allowlist. Remember that an environment variable can outrank a credential-linked URL. Readiness and the error message name the issue without printing the endpoint.
+**Model or parser calls fail with a configuration error.** The endpoint the selected client resolves to has no effective URL or is not in the matching allowlist, not the provider's name. Remember that an environment variable can outrank a credential-linked URL. Readiness and the error message name the issue without printing the endpoint. Hosted ontology retrieval and Ask await [#23](https://github.com/kaelibyte/open-notebook/issues/23).
 
 **Preflight fails.** Confirm the executable architecture matches the worker, the SHA-256 matches the file you mounted, the file is executable, and the scratch root is writable by both the API and worker users. Version mismatch means `OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_VERSION` and the binary disagree.
+
+**An import answers 503 about `import_root`.** `OPEN_NOTEBOOK_ONTOLOGY_IMPORT_ROOT` is unset, relative, or not a directory the process can read. Set it to an absolute path in both the API and the worker and restart them.
+
+**Import items are `unsupported`.** The file's format needs a local component that is not configured: set `OPEN_NOTEBOOK_ONTOLOGY_OFFICE_CONVERTER` for DOC/RTF, or convert a spreadsheet to PDF or DOCX. A scanned PDF needs `OPEN_NOTEBOOK_ONTOLOGY_OCR_ENGINE` with an installed engine.
+
+**Import items are `unresolved`.** The key is outside the import root (it contains `..`, is absolute, or a symlink points out of the root), is not a regular file, or is empty. The item's `detail` says which.
+
+**An item failed with `integrity`.** The file changed or disappeared while it was being read. Re-run the import; the new bytes become a new asset version rather than overwriting the old one.
+
+**An import stays `queued`.** The worker is not running. `make worker-start` (or the protected compose worker) processes the queued `ontology_import` command.
 
 **First source processing fails offline.** Marker, Docling and tiktoken assets were not pre-baked. Either prepare and mount them read-only or use the `simple` parser for the initial protected setup.
