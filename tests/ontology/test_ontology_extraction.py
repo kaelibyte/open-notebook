@@ -167,7 +167,7 @@ def test_ocr_is_used_only_for_pages_without_a_text_layer(tmp_path, monkeypatch):
     assert result.metadata["ocr_pages"] == 1
 
 
-def test_a_scanned_page_is_never_dropped_silently(tmp_path):
+def test_a_scanned_page_is_never_dropped_silently(tmp_path, monkeypatch):
     """A mixed document with an unreadable page is a failure, not a success.
 
     The page is named and the reason says what is missing, because an import
@@ -188,6 +188,10 @@ def test_a_scanned_page_is_never_dropped_silently(tmp_path):
 
     # The same document read by an engine that returns nothing is also a
     # failure: an empty OCR result is not a page that was read.
+    monkeypatch.setattr(
+        "open_notebook.ontology.extraction.ocr.select_engine",
+        lambda configured, scratch: "stub",
+    )
     import open_notebook.ontology.extraction.pdf as pdf_module
     from open_notebook.ontology.extraction import ocr as ocr_module
 
