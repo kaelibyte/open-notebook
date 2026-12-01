@@ -1653,6 +1653,13 @@ def claim_identity(*, corpus: str, edition_designation: str | None, text: str) -
     )
 
 
+#: A revision's identity carries the evidence an approval rests on.
+EVIDENCE_REVISION = "evidence"
+#: A revision's identity carries the citation instead, for a pipeline whose
+#: evidence records are content-addressed already.
+REPLICATION_REVISION = "replication"
+
+
 def revision_key(
     *,
     corpus: str,
@@ -1661,13 +1668,20 @@ def revision_key(
     claim: Claim,
     evidence: Sequence[Mapping[str, Any]] = (),
     previous_revision_key: str | None = None,
+    citation: str | None = None,
+    revision_mode: str = EVIDENCE_REVISION,
 ) -> str:
     """A revision's key: the claim's semantic content and its evidence.
 
     Anything that could change what the requirement means or how it is proven
     takes part (payload, text and the evidence an approval rests on), so an
-    approval cannot silently carry over to changed content.
+    approval cannot silently carry over to changed content. A caller whose
+    evidence is content-addressed itself (its record's own key already covers
+    the evidence) uses ``REPLICATION_REVISION`` and passes ``citation``, the
+    one thing that tells two readings of the same text apart.
     """
+    if revision_mode not in (EVIDENCE_REVISION, REPLICATION_REVISION):
+        raise InvalidInputError(f"Unknown revision mode: {revision_mode!r}")
     payload = {
         "content": claim.semantic_content(),
         "text": claim.text,
@@ -1676,6 +1690,7 @@ def revision_key(
             for item in evidence
         ),
         "supersedes": previous_revision_key,
+        "citation": citation if revision_mode == REPLICATION_REVISION else None,
     }
     return str(
         make_key(
@@ -1748,6 +1763,8 @@ def assertion_items(
     review_state: str = "unreviewed",
     evidence: Sequence[Mapping[str, Any]] = (),
     previous_revision_key: str | None = None,
+    citation: str | None = None,
+    revision_mode: str = EVIDENCE_REVISION,
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
     """The assertion and revision records for a claim, and the revision key.
 
@@ -1768,6 +1785,8 @@ def assertion_items(
         claim=claim,
         evidence=evidence,
         previous_revision_key=previous_revision_key,
+        citation=citation,
+        revision_mode=revision_mode,
     )
     revision_record: dict[str, Any] = {
         "corpus": corpus,
@@ -1841,6 +1860,8 @@ def evidence_item(
 
 
 __all__ = (
+    "EVIDENCE_REVISION",
+    "REPLICATION_REVISION",
     "ApplicabilityCondition",
     "Claim",
     "Comparator",

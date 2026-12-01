@@ -120,7 +120,9 @@ def extracted(pages: list[list[tuple]]) -> ExtractionResult:
     """
     segments: list[Segment] = []
     for page_index, page in enumerate(pages, start=1):
-        for position, (x, top, text, *_size) in enumerate(page):
+        page = list(page)
+        for position in range(len(page)):
+            x, top, text, *_size = page[position]
             if x > 400 and "Page" in text:
                 # A header/footer band line ("Page 1 of 2") is furniture.
                 continue
@@ -201,3 +203,43 @@ def table_row_segments(
 
 def digest(text: str) -> str:
     return sha256_text(text)
+
+
+def _claim_document(lines: list[tuple]) -> ExtractionResult:
+    return ExtractionResult(
+        parser="synthetic",
+        parser_version="1",
+        media_type="application/pdf",
+        segments=renumber(
+            [
+                Segment(
+                    ordinal=0,
+                    kind=kind,
+                    text=text,
+                    locator={"page": page, "bbox": [72.0, 40.0, 272.0, 52.0]},
+                )
+                for page, kind, text in lines
+            ]
+        ),
+        metadata={"pages": 1},
+    )
+
+
+#: One requirement printed on two pages of one document.
+SAME_CLAIM_TWICE = _claim_document(
+    [
+        (1, "heading", "ISO 1402:2019 Rubber hoses"),
+        (1, "paragraph", "4.5.1 The hose shall resist 120 C for 1000 h."),
+        (2, "paragraph", "4.5.1 The hose shall resist 120 C for 1000 h."),
+    ]
+)
+
+#: A standards list under a "Normative references" heading whose entries
+#: carry no wording of their own.
+REFERENCED_UNDER_A_HEADING = _claim_document(
+    [
+        (1, "heading", "ISO 1402:2019 Rubber hoses"),
+        (1, "heading", "2 Normative references"),
+        (1, "paragraph", "ISO 7628-1:2010 Rubber hoses for automotive use."),
+    ]
+)

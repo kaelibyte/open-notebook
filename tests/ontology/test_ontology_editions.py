@@ -626,3 +626,174 @@ class _Settings:
     office_converter = None
     office_converter_args = ()
     office_converter_timeout_seconds = 120
+
+
+# --------------------------------------------------------------------------
+# Regressions from review
+
+
+def _many_claims_document(count: int):
+    """A document whose claims outnumber one normalized batch."""
+    return editions.extracted(
+        [
+            [
+                (72, 40, "ISO 1402:2019 Rubber hoses", 9),
+                *(
+                    (
+                        72,
+                        80 + index * 15,
+                        f"4.{index} The hose shall resist {120 + index} C.",
+                    )
+                    for index in range(count)
+                ),
+            ]
+        ]
+    )
+
+
+@pytest.mark.usefixtures("surreal")
+def test_a_claim_kept_in_separate_batches_still_links_its_records():
+    """A revision and its evidence stay linked however the batch is split.
+
+    The importer writes a document's records in several transactions; a link
+    that still named a logical key would point at a record no batch stores.
+    """
+    seed = _seed_corpus()
+    asset = repo.make_key("ontology_source_asset", CORPUS, "1" * 64)
+    result = normalize.normalize_document(
+        corpus=CORPUS,
+        file_name="ISO 1402 - Rubber hoses, 2019.pdf",
+        segments=_many_claims_document(300).segments,
+        source_id=seed["source_a"],
+        asset_key=asset,
+        notebook_ids=[seed["notebook_a"]],
+        metadata={"file_sha256": "1" * 64},
+    )
+    batches = importer._split_batches([], result.items)
+    assert len(batches) > 1
+    # The revision and its evidence are always in the same batch's key set.
+    assert {item.table for item in batches[-1]} >= {
+        "ontology_assertion_revision",
+        "ontology_evidence",
+    }
+    written: set[str] = set()
+    for index, batch in enumerate(batches, start=1):
+        assert len(batch) <= importer.MAX_RECORDS_PER_BATCH
+        dbsupport.run(
+            repo.stage_batch(
+                CORPUS,
+                [seed["notebook_a"]],
+                batch,
+                batch_index=index,
+                expected_item_count=len(result.items) if index == 1 else None,
+            )
+        )
+        written |= {item.resolved_key() for item in batch}
+    stored = {
+        str(row["id"])
+        for row in dbsupport.query("SELECT id FROM ontology_assertion_revision;")
+    }
+    evidence = dbsupport.query("SELECT revision, revision_key FROM ontology_evidence;")
+    assert evidence
+    for row in evidence:
+        assert str(row["revision"]) in stored
+        assert str(row["revision"]) in written
+
+
+@pytest.mark.usefixtures("surreal")
+def test_one_clause_citing_two_unheld_editions_stages_both_gaps():
+    seed = _seed_corpus()
+    asset = repo.make_key("ontology_source_asset", CORPUS, "2" * 64)
+    document = editions.extracted(
+        [
+            [
+                (72, 40, "ISO 1402:2019 Rubber hoses", 9),
+                (
+                    72,
+                    140,
+                    "4.4.1 The hose shall be tested per ISO 1402:2019 and ISO 7628:2010.",
+                ),
+            ]
+        ]
+    )
+    result = normalize.normalize_document(
+        corpus=CORPUS,
+        file_name="ISO 1402 - Rubber hoses, 2019.pdf",
+        segments=document.segments,
+        source_id=seed["source_a"],
+        asset_key=asset,
+        notebook_ids=[seed["notebook_a"]],
+        metadata={"file_sha256": "2" * 64},
+    )
+    assert result.unresolved_references == 2
+    assert not [w for w in result.warnings if "rejected" in w]
+    _stage(result.items, [seed["notebook_a"]])
+    gaps = dbsupport.query("SELECT kind FROM ontology_gap WHERE kind = 'reference';")
+    assert len(gaps) == 2
+
+
+@pytest.mark.usefixtures("surreal")
+def test_a_requirement_printed_twice_is_one_assertion_with_two_places():
+    seed = _seed_corpus()
+    asset = repo.make_key("ontology_source_asset", CORPUS, "3" * 64)
+    result = normalize.normalize_document(
+        corpus=CORPUS,
+        file_name="ISO 1402 - Rubber hoses, 2019.pdf",
+        segments=editions.SAME_CLAIM_TWICE.segments,
+        source_id=seed["source_a"],
+        asset_key=asset,
+        notebook_ids=[seed["notebook_a"]],
+        metadata={"file_sha256": "3" * 64},
+    )
+    assertions = [item for item in result.items if item.table == "ontology_assertion"]
+    evidence = [item for item in result.items if item.table == "ontology_evidence"]
+    assert len(assertions) == 1
+    assert len({item.resolved_key() for item in evidence}) == 2
+    assert not [w for w in result.warnings if "rejected" in w]
+
+
+@pytest.mark.usefixtures("surreal")
+def test_a_citation_under_a_references_heading_keeps_its_scope():
+    seed = _seed_corpus()
+    asset = repo.make_key("ontology_source_asset", CORPUS, "4" * 64)
+    result = normalize.normalize_document(
+        corpus=CORPUS,
+        file_name="ISO 1402 - Rubber hoses, 2019.pdf",
+        segments=editions.REFERENCED_UNDER_A_HEADING.segments,
+        source_id=seed["source_a"],
+        asset_key=asset,
+        notebook_ids=[seed["notebook_a"]],
+        metadata={"file_sha256": "4" * 64},
+    )
+    relations = {
+        item.record.get("relation")
+        for item in result.items
+        if item.table == "ontology_reference"
+    }
+    assert relations == {refs.NORMATIVE}
+
+
+def test_a_legacy_reference_points_at_the_claim_it_names():
+    mapping = legacy.map_seed(
+        editions.LEGACY_SEED,
+        corpus="ontology_corpus:legacy",
+        held=[{"edition_designation": "RTS-004:2019", "state": "unknown"}],
+        source_ids={"doc-rts004": "source:bound"},
+    )
+    assertions = {
+        item["assertion_key"]
+        for item in mapping.items
+        if "predicate" in item and item.get("assertion_key")
+    }
+    references = [item for item in mapping.items if "reference_key" in item]
+    assert references
+    assert all(str(item["from_assertion"]) in assertions for item in references)
+    unknown = legacy.map_seed(
+        {
+            "claims": [{"id": "c1", "text": "The hose shall resist 120 C."}],
+            "references": [{"id": "r1", "from": "missing", "to": "ISO 1402"}],
+        },
+        corpus="ontology_corpus:legacy",
+    )
+    assert any(item.reason == "unknown_source" for item in unknown.unresolved)
+    assert not [item for item in unknown.items if "reference_key" in item]

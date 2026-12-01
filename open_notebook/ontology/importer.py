@@ -80,6 +80,11 @@ MAX_SEGMENTS_PER_BATCH = 400
 #: A Source title long enough to read in a list, bounded for the database.
 MAX_TITLE_LENGTH = 200
 
+#: Records (segments and normalized claims together) one transaction carries:
+#: the repository refuses a batch of more than 500, and the head of a document
+#: (its asset, binding and extraction) is part of every batch.
+MAX_RECORDS_PER_BATCH = 400
+
 #: Item outcomes an operator sees.
 CREATED = "created"
 REUSED = "reused"
@@ -698,6 +703,7 @@ async def _normalized(
             f"Claim normalization failed for {entry.key}: {error}"
         )
         return NormalizedDocument(
+            corpus=options.corpus,
             edition=catalog.reconcile_edition(file_name=entry.key),
             warnings=[
                 "claim normalization failed; the document's text and locators "
@@ -1048,8 +1054,10 @@ def _split_batches(
     # The catalogue and claim records follow the extraction they describe and
     # travel with the head, in as many batches as the bound needs; a document
     # whose claims are many is still written in transactions the repository
-    # accepts, and a replay writes each record once.
-    budget = MAX_SEGMENTS_PER_BATCH - len(head)
+    # accepts, and a replay writes each record once. Every record already
+    # names the final key of what it links to, so a batch boundary never
+    # leaves a link pointing at a record no batch wrote.
+    budget = MAX_RECORDS_PER_BATCH - len(head)
     ledger: list[list[StagedItem]] = []
     stacked: list[StagedItem] = []
     for record in normalized:
@@ -1060,12 +1068,15 @@ def _split_batches(
     if stacked or not segments:
         ledger.append(list(stacked))
     batches: list[list[StagedItem]] = []
-    if ledger and len(head) + len(ledger[0]) + len(segments) <= MAX_SEGMENTS_PER_BATCH:
-        return [head + ledger[0] + list(segments)]
+    total = len(head) + sum(len(chunk) for chunk in ledger) + len(segments)
+    if total <= MAX_SEGMENTS_PER_BATCH:
+        # Everything fits in the batch the repository accepts: one transaction.
+        return [head + [record for chunk in ledger for record in chunk] + segments]
     for chunk in ledger:
         batches.append(head + chunk)
-    for offset in range(0, len(segments), budget):
-        batches.append(head + list(segments[offset : offset + budget]))
+    for offset in range(0, len(segments), MAX_SEGMENTS_PER_BATCH):
+        chunk = segments[offset : offset + MAX_SEGMENTS_PER_BATCH]
+        batches.append(head + list(chunk))
     return batches
 
 

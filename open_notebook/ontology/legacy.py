@@ -266,6 +266,9 @@ def map_seed(
         if entry.kind == SCOPE_DOCUMENT
     }
 
+    # The native id of every legacy claim this mapping preserved, so a
+    # reference from a claim points at the assertion that was staged.
+    claim_native: dict[str, str] = {}
     seed_claims = _seed_entries(seed, "claims", "assertions", "requirements")
     for index, claim in enumerate(seed_claims):
         legacy_id = _text(claim.get("id")) or f"claim-{index + 1}"
@@ -329,6 +332,7 @@ def map_seed(
             corpus=corpus, claim=normalized
         )
         native = assertion["assertion_key"]
+        claim_native[legacy_id] = native
         entries.append(
             LegacyMappingEntry(
                 legacy_id=legacy_id,
@@ -399,9 +403,21 @@ def map_seed(
                 )
             )
             continue
-        from_assertion = document_native.get(source_id) or _identity(
-            SCOPE_ASSERTION, corpus, source_id
-        )
+        from_assertion = claim_native.get(source_id) or document_native.get(source_id)
+        if from_assertion is None:
+            # A source the seed never mapped cannot be pointed at: inventing
+            # an id would leave a reference to a record nothing staged.
+            unresolved.append(
+                LegacyUnresolved(
+                    legacy_id=legacy_id,
+                    kind=SCOPE_REFERENCE,
+                    reason="unknown_source",
+                    detail=(
+                        f"{source_id} is not a claim or document this mapping preserved"
+                    ),
+                )
+            )
+            continue
         relation_value = _text(reference.get("relation") or reference.get("type"))
         relation = (
             relation_value

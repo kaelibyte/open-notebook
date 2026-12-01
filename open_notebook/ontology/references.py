@@ -427,13 +427,17 @@ def reference_item(
     resolution: Resolution,
     locator: Mapping[str, Any] | None = None,
     target_iri: str | None = None,
+    designation: str | None = None,
 ) -> dict[str, Any]:
     """The ``ontology_reference`` record one mention stages.
 
     ``to_assertion`` is set only for a mention that points at another
     assertion; a catalogue designation points at a record through
     ``target_iri``, which is recorded for a resolved or family-only reference
-    and left out for an unresolved one.
+    and left out for an unresolved one. ``designation`` is the text the
+    statement actually named: an unresolved reference has no target IRI, so
+    two unavailable editions cited from one clause are told apart by what was
+    cited, never by the reason they share.
     """
     validate_record_id(from_assertion, label="reference from_assertion")
     if relation not in RELATIONS:
@@ -451,7 +455,7 @@ def reference_item(
     key = reference_key(
         corpus=corpus,
         from_assertion=from_assertion,
-        target=iri or resolution.reason or "unresolved",
+        target=iri or f"{resolution.reason or 'unresolved'}:{designation or 'unnamed'}",
         relation=relation,
         locator=locator,
     )
