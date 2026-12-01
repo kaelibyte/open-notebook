@@ -588,7 +588,15 @@ async def _read_one(table: str, identifier: str) -> dict[str, Any] | None:
 
 
 #: Fields that read back the whole row for tables whose records are small.
-_ALL_FIELDS: dict[str, str] = {}
+_ALL_FIELDS: dict[str, str] = {
+    # A matrix row is small enough to read whole, and the listing needs its
+    # fields in one read.
+    "ontology_applicability_matrix": (
+        "corpus, matrix_id, snapshot, snapshot_key, profile_sha256, "
+        "scope_sha256, notebook_keys, binding_generation, actor, session, "
+        "document, outcome_counts"
+    ),
+}
 
 
 async def _read_bindings() -> list[dict[str, Any]]:
@@ -2018,7 +2026,9 @@ __all__ = [
     "list_references",
     "list_review_events",
     "list_segments",
+    "append_matrix",
     "list_spec_parts",
+    "matrix_rows",
     "parse_corpus_id",
     "parse_scope",
     "parse_snapshot_id",
@@ -2046,12 +2056,17 @@ APPEND_ONLY_TABLES = frozenset(
         "ontology_verification_bundle",
         "ontology_gap_status",
         "ontology_review_event",
+        "ontology_applicability_matrix",
     }
 )
 
 #: Fields a decision row may store as JSON: SCHEMAFULL types them as objects,
 #: so a list is stored as its canonical JSON text and read back here.
-_JSON_TEXT_FIELDS = frozenset({"evidence", "binding", "findings", "digests", "details"})
+#: A review bundle's ``document`` is text: it holds the whole verifier report,
+#: which a SCHEMAFULL ``object`` field cannot hold, so it is never decoded here.
+_JSON_TEXT_FIELDS = frozenset(
+    {"evidence", "binding", "findings", "digests", "details", "session"}
+)
 
 
 def _decision_record(table: str, record: Mapping[str, Any]) -> dict[str, Any]:
@@ -2142,6 +2157,116 @@ async def decision_rows(table: str, record_ids: Iterable[str]) -> list[dict[str,
         if row is not None:
             row.setdefault("id", record_id)
             rows.append(decode_decision(row))
+    return rows
+
+
+async def append_matrix(
+    corpus_id: str, snapshot_id: str, record: Mapping[str, Any]
+) -> None:
+    """Insert one recorded applicability matrix, or confirm the same one exists.
+
+    The write is a create that fails on an existing key, so a replay of the
+    same evaluation leaves the first record exactly as it was instead of
+    rewriting it.
+    """
+    parsed_corpus = parse_corpus_id(corpus_id)
+    key = validate_record_id(str(record.get("key") or ""), label="matrix key")
+    if key.partition(":")[0] != "ontology_applicability_matrix":
+        raise InvalidInputError(
+            "a matrix is recorded under ontology_applicability_matrix"
+        )
+    scope = list(record.get("notebook_keys") or [])
+    if not scope:
+        raise InvalidInputError("a matrix names the notebooks it was evaluated in")
+    # Values are bound, never interpolated: a matrix carries the request's own
+    # profile and session text. ``=`` rather than ``:`` because this parser
+    # reads ``field: "a:b"`` as an assignment followed by another colon, and a
+    # matrix's id is itself ``table:id``.
+    try:
+        await _create_matrix_record(
+            "CREATE type::thing($_m_table, $_m_ident) SET "
+            # ``key`` is a required field on the migrated table; the record id
+            # does not fill it.
+            "key = $_m_id, matrix_id = $_m_id, "
+            "corpus = type::thing($_m_corpus_table, $_m_corpus_ident), "
+            "snapshot = type::thing($_m_snapshot_table, $_m_snapshot_ident), "
+            "snapshot_key = $_m_snapshot_key, "
+            "profile_sha256 = $_m_profile_sha256, "
+            "scope_sha256 = $_m_scope_sha256, "
+            "scope = array::map($_m_scope, |$nb| type::thing('notebook', $nb)), "
+            "notebook_keys = $_m_notebook_keys, "
+            "binding_generation = $_m_binding_generation, "
+            "actor = $_m_actor, session = $_m_session, document = $_m_document, "
+            "outcome_counts = $_m_outcome_counts;",
+            {
+                "_m_table": "ontology_applicability_matrix",
+                "_m_ident": _ident(key),
+                "_m_id": key,
+                **_matrix_link("corpus", parsed_corpus),
+                **_matrix_link("snapshot", parse_snapshot_id(snapshot_id)),
+                "_m_snapshot_key": snapshot_id,
+                "_m_profile_sha256": str(record["profile_sha256"]),
+                "_m_scope_sha256": str(record["scope_sha256"]),
+                "_m_scope": [_ident(_as_id(item)) for item in scope],
+                "_m_notebook_keys": [_as_id(item) for item in scope],
+                "_m_binding_generation": int(record.get("binding_generation") or 0),
+                "_m_actor": str(record.get("actor") or "unrecorded"),
+                "_m_session": dict(record.get("session") or {}),
+                "_m_document": str(record["document"]),
+                "_m_outcome_counts": dict(record.get("outcome_counts") or {}),
+            },
+        )
+    except (DatabaseOperationError, RuntimeError) as error:
+        existing = await _read_one(
+            "ontology_applicability_matrix",
+            _ident(key),
+        )
+        if existing is not None:
+            # A replay of the same evaluation: the first record stands.
+            return
+        raise DatabaseOperationError(f"Could not record {key}: {error}") from error
+
+
+async def _create_matrix_record(statement: str, variables: Mapping[str, Any]) -> None:
+    """Create one matrix record, failing if its key already exists."""
+    await _execute(statement, variables)
+
+
+def _matrix_link(name: str, record_id: str) -> dict[str, Any]:
+    """The table and identifier a bound link is built from."""
+    table, identifier = _split_id(record_id)
+    return {f"_m_{name}_table": table, f"_m_{name}_ident": identifier}
+
+
+async def matrix_rows(corpus_id: str) -> list[dict[str, Any]]:
+    """The applicability matrices recorded for one corpus, newest first.
+
+    A matrix is its own append-only record (migration 32); the rows are read
+    one at a time for the same reason the decision history is, because a
+    multi-row projection collapses on this build.
+    """
+    parsed = parse_corpus_id(corpus_id)
+    field = (
+        "corpus, matrix_id, snapshot, snapshot_key, profile_sha256, "
+        "scope_sha256, notebook_keys, binding_generation, actor, session, "
+        "document, outcome_counts, created"
+    )
+    rows: list[dict[str, Any]] = []
+    for record_id in await _read_ids("ontology_applicability_matrix"):
+        row = await _first(
+            f"SELECT {field} FROM ONLY type::thing($table, $ident);",
+            {"table": "ontology_applicability_matrix", "ident": _ident(record_id)},
+        )
+        if row is None:
+            continue
+        if row.get("corpus") is not None and _as_id(row["corpus"]) != parsed:
+            continue
+        row.setdefault("id", record_id)
+        rows.append(decode_decision(row))
+    rows.sort(
+        key=lambda row: (str(row.get("created") or ""), str(row.get("id") or "")),
+        reverse=True,
+    )
     return rows
 
 

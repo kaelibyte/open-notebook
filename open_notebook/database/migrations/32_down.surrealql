@@ -1,0 +1,7 @@
+-- Migration 32 rollback: remove the applicability-matrix table (issue #22).
+--
+-- The evidence method fields are left in place: removing them would strip
+-- values other steps' rows may carry, and a table rejects unknown fields, not
+-- missing ones, so an older build keeps working with them present.
+
+REMOVE TABLE IF EXISTS ontology_applicability_matrix;

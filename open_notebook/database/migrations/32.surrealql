@@ -1,0 +1,41 @@
+-- Migration 32: applicability matrices and verification-method evidence
+-- (issue #22, step 6/9)
+--
+-- Additive only.
+--
+--   * `ontology_applicability_matrix` holds one recorded applicability
+--     matrix. It is its own table rather than a row in the gap history: a
+--     matrix names no gap, and a row in `ontology_gap_status` would have to
+--     satisfy that table's required gap link. The row is append-only and
+--     content-addressed by corpus, profile, snapshot and notebook scope.
+--   * `ontology_evidence` gains the fields a requirement's verification method
+--     needs before its test conditions can be compared with another
+--     requirement's: the method edition an evidence record cites and the
+--     conditions the test was run at. A method edition the corpus does not
+--     hold is reported, never compared with another edition's conditions.
+
+DEFINE TABLE IF NOT EXISTS ontology_applicability_matrix SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_applicability_matrix TYPE string;
+DEFINE FIELD IF NOT EXISTS matrix_id ON TABLE ontology_applicability_matrix TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_applicability_matrix TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS snapshot ON TABLE ontology_applicability_matrix TYPE record<ontology_snapshot>;
+DEFINE FIELD IF NOT EXISTS snapshot_key ON TABLE ontology_applicability_matrix TYPE string;
+DEFINE FIELD IF NOT EXISTS profile_sha256 ON TABLE ontology_applicability_matrix TYPE string;
+DEFINE FIELD IF NOT EXISTS scope_sha256 ON TABLE ontology_applicability_matrix TYPE string;
+DEFINE FIELD IF NOT EXISTS scope ON TABLE ontology_applicability_matrix TYPE array<record<notebook>>;
+DEFINE FIELD IF NOT EXISTS notebook_keys ON TABLE ontology_applicability_matrix TYPE array<string>;
+DEFINE FIELD IF NOT EXISTS binding_generation ON TABLE ontology_applicability_matrix TYPE int DEFAULT 0;
+DEFINE FIELD IF NOT EXISTS actor ON TABLE ontology_applicability_matrix TYPE string;
+DEFINE FIELD IF NOT EXISTS session ON TABLE ontology_applicability_matrix TYPE option<object> FLEXIBLE;
+-- The matrix document is canonical JSON text, as an export document is: a
+-- SCHEMAFULL `object` field rejects a document whose values are not objects.
+DEFINE FIELD IF NOT EXISTS document ON TABLE ontology_applicability_matrix TYPE string;
+DEFINE FIELD IF NOT EXISTS outcome_counts ON TABLE ontology_applicability_matrix TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_applicability_matrix TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_applicability_matrix TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_applicability_matrix_key ON TABLE ontology_applicability_matrix FIELDS corpus, matrix_id UNIQUE;
+DEFINE INDEX IF NOT EXISTS ontology_applicability_matrix_snapshot ON TABLE ontology_applicability_matrix FIELDS corpus, snapshot;
+
+DEFINE TABLE IF NOT EXISTS ontology_evidence SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS method_edition ON TABLE ontology_evidence TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS method_conditions ON TABLE ontology_evidence TYPE option<object> FLEXIBLE;
