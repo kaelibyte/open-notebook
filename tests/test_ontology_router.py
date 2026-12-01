@@ -370,6 +370,7 @@ def test_review_and_publish_use_publication_gate(monkeypatch):
                 "Authorization": f"Bearer {APP_PASSWORD}",
                 "X-Open-Notebook-Operator-Token": OPERATOR_TOKEN,
             },
+            json={"snapshot_id": "snapshot:1", "notebook_ids": ["notebook:1"]},
         )
         publish = client.post(
             "/api/ontology/snapshots/snapshot%3A1/publish",
@@ -377,8 +378,200 @@ def test_review_and_publish_use_publication_gate(monkeypatch):
                 "Authorization": f"Bearer {APP_PASSWORD}",
                 "X-Open-Notebook-Operator-Token": OPERATOR_TOKEN,
             },
+            json={"notebook_ids": ["notebook:1"], "expected_version": 0},
         )
 
     assert review.status_code == 503
     assert publish.status_code == 503
     assert "verifier_digest" in review.json()["detail"]
+
+
+def test_review_records_the_configured_operator_and_rejects_an_injected_one(
+    monkeypatch,
+):
+    client, _ = _build_app(monkeypatch)
+    headers = {
+        "Authorization": f"Bearer {APP_PASSWORD}",
+        "X-Open-Notebook-Operator-Token": OPERATOR_TOKEN,
+    }
+    recorded: dict = {}
+
+    async def fake_review(**kwargs):
+        recorded.update(kwargs)
+        return {"snapshot": {"snapshot_id": kwargs["snapshot_id"]}}
+
+    with (
+        patch(
+            "api.routers.ontology.evaluate_readiness",
+            new=AsyncMock(return_value=_ready()),
+        ),
+        patch("api.routers.ontology.review_module.create_review", new=fake_review),
+    ):
+        injected = client.post(
+            "/api/ontology/reviews",
+            headers=headers,
+            json={
+                "snapshot_id": "ontology_snapshot:1",
+                "notebook_ids": ["notebook:1"],
+                "actor": "someone-else",
+            },
+        )
+        accepted = client.post(
+            "/api/ontology/reviews",
+            headers=headers,
+            json={
+                "snapshot_id": "ontology_snapshot:1",
+                "notebook_ids": ["notebook:1"],
+                "rationale": "reviewed",
+                "evidence": [{"record": "ontology_evidence:1"}],
+            },
+        )
+
+    assert injected.status_code == 400
+    assert "actor" in injected.json()["detail"]
+    assert accepted.status_code == 201
+    # The actor is the configured operator, never the request body.
+    assert recorded["actor"] == "engineer-7"
+    assert recorded["decision"] == "approve"
+    assert OPERATOR_TOKEN not in accepted.text
+
+
+def test_a_deviation_decision_needs_supporting_evidence(monkeypatch):
+    client, _ = _build_app(monkeypatch)
+    headers = {
+        "Authorization": f"Bearer {APP_PASSWORD}",
+        "X-Open-Notebook-Operator-Token": OPERATOR_TOKEN,
+    }
+    with (
+        patch(
+            "api.routers.ontology.evaluate_readiness",
+            new=AsyncMock(return_value=_ready()),
+        ),
+        patch(
+            "api.routers.ontology.review_module.create_review",
+            new=AsyncMock(return_value={}),
+        ),
+    ):
+        unsupported = client.post(
+            "/api/ontology/reviews",
+            headers=headers,
+            json={
+                "snapshot_id": "ontology_snapshot:1",
+                "notebook_ids": ["notebook:1"],
+                "requires_supporting_evidence": True,
+                "evidence": [{"note": "we decided so"}],
+            },
+        )
+
+    assert unsupported.status_code == 400
+    assert "supporting evidence" in unsupported.json()["detail"]
+
+
+def test_publish_passes_the_compare_and_set_inputs(monkeypatch):
+    client, _ = _build_app(monkeypatch)
+    recorded: dict = {}
+
+    async def fake_publish(**kwargs):
+        recorded.update(kwargs)
+        return {"publication": {"outcome": "published"}}
+
+    with (
+        patch(
+            "api.routers.ontology.evaluate_readiness",
+            new=AsyncMock(return_value=_ready()),
+        ),
+        patch("api.routers.ontology.review_module.publish_snapshot", new=fake_publish),
+    ):
+        response = client.post(
+            "/api/ontology/snapshots/ontology_snapshot%3A1/publish",
+            headers={
+                "Authorization": f"Bearer {APP_PASSWORD}",
+                "X-Open-Notebook-Operator-Token": OPERATOR_TOKEN,
+            },
+            json={
+                "notebook_ids": ["notebook:1"],
+                "expected_version": 2,
+                "expected_binding_generation": 5,
+                "expected_previous_snapshot": "ontology_snapshot:0",
+                "acknowledgement": {"reported": True, "loss": True},
+            },
+        )
+
+    assert response.status_code == 201
+    assert recorded["actor"] == "engineer-7"
+    assert recorded["expected_version"] == 2
+    assert recorded["expected_binding_generation"] == 5
+    assert recorded["expected_previous_snapshot"] == "ontology_snapshot:0"
+
+
+def test_a_refused_review_is_a_conflict_with_its_problems(monkeypatch):
+    client, _ = _build_app(monkeypatch)
+    headers = {
+        "Authorization": f"Bearer {APP_PASSWORD}",
+        "X-Open-Notebook-Operator-Token": OPERATOR_TOKEN,
+    }
+
+    async def refused(**_kwargs):
+        from open_notebook.ontology.review import PublishRejected
+
+        raise PublishRejected(
+            "the snapshot cannot be approved", problems=["shacl_not_conformant"]
+        )
+
+    with (
+        patch(
+            "api.routers.ontology.evaluate_readiness",
+            new=AsyncMock(return_value=_ready()),
+        ),
+        patch("api.routers.ontology.review_module.create_review", new=refused),
+    ):
+        response = client.post(
+            "/api/ontology/reviews",
+            headers=headers,
+            json={"snapshot_id": "ontology_snapshot:1", "notebook_ids": ["notebook:1"]},
+        )
+
+    assert response.status_code == 409
+    assert response.json()["problems"] == ["shacl_not_conformant"]
+
+
+def test_gap_and_review_queues_page_under_an_explicit_scope(monkeypatch):
+    client, _ = _build_app(monkeypatch)
+    headers = {"Authorization": f"Bearer {APP_PASSWORD}"}
+    page = {
+        "corpus_id": "ontology_corpus:c",
+        "limit": 2,
+        "offset": 4,
+        "total": 9,
+        "has_more": True,
+        "next_offset": 6,
+        "gaps": [],
+    }
+    with patch(
+        "api.routers.ontology.review_module.list_gaps",
+        new=AsyncMock(return_value=page),
+    ) as gaps:
+        response = client.get(
+            "/api/ontology/gaps",
+            headers=headers,
+            params={
+                "corpus": "ontology_corpus:c",
+                "notebook_ids": "notebook:a,notebook:b",
+                "status": "open",
+                "limit": 2,
+                "offset": 4,
+            },
+        )
+    assert response.status_code == 200
+    assert response.json()["next_offset"] == 6
+    call = gaps.await_args
+    assert call is not None
+    assert call.kwargs["status"] == "open"
+    assert call.args[1] == ["notebook:a", "notebook:b"]
+
+    # A queue needs an explicit notebook scope; without one FastAPI rejects the
+    # request before the handler runs.
+    missing_scope = client.get(
+        "/api/ontology/gaps", headers=headers, params={"corpus": "ontology_corpus:c"}
+    )
+    assert missing_scope.status_code == 422

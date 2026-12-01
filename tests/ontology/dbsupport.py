@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Callable, Coroutine, TypeVar
 
-from open_notebook.database.repository import repo_query
+from open_notebook.database.repository import db_connection, repo_query
 
 T = TypeVar("T")
 
@@ -35,6 +35,36 @@ async def _query(statement: str, variables: dict[str, Any] | None = None) -> Any
 
 def query(statement: str, variables: dict[str, Any] | None = None) -> Any:
     return run(_query(statement, variables))
+
+
+async def _query_or_error(
+    statement: str, variables: dict[str, Any] | None = None
+) -> Any:
+    """Run a statement and raise for any statement-level error.
+
+    ``repo_query`` returns the result list and only raises for transport
+    failures, so a rejected write comes back as an error object. A test that
+    asserts a write *failed* has to see that object raise.
+    """
+    async with db_connection() as connection:
+        result = await connection.query(statement, variables or {})
+    statements = result if isinstance(result, list) else [result]
+    for statement_result in statements:
+        if (
+            isinstance(statement_result, dict)
+            and statement_result.get("code") is not None
+        ):
+            raise RuntimeError(str(statement_result.get("message") or statement_result))
+        if (
+            isinstance(statement_result, str)
+            and "failed transaction" in statement_result
+        ):
+            raise RuntimeError(statement_result)
+    return statements
+
+
+def query_or_error(statement: str, variables: dict[str, Any] | None = None) -> Any:
+    return run(_query_or_error(statement, variables))
 
 
 async def _create_seed() -> dict[str, str]:

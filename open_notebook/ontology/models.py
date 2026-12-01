@@ -68,6 +68,11 @@ KEY_FIELDS: dict[str, str] = {
     "ontology_reference": "reference_key",
     "ontology_review_event": "event_key",
     "ontology_gap": "gap_key",
+    "ontology_snapshot_review": "review_id",
+    "ontology_snapshot_publication": "publication_id",
+    "ontology_snapshot_supersession": "superseded_revision_key",
+    "ontology_verification_bundle": "bundle_id",
+    "ontology_gap_status": "status_key",
 }
 
 KNOWLEDGE_TYPES: tuple[str, ...] = (
@@ -493,6 +498,25 @@ def normalise_snapshot_kind(kind: str) -> str:
     if kind not in _SNAPSHOT_KINDS:
         raise InvalidInputError(f"Unknown snapshot kind: {kind!r}")
     return kind
+
+
+#: Knowledge types whose records state a source claim or an ontology axiom.
+#: A snapshot that lists none of them has nothing to reason over, so it cannot
+#: be reviewed (a reviewer would be approving an export with no subject).
+CLAIM_KNOWLEDGE_TYPES: frozenset[str] = frozenset(
+    {
+        "requirement",
+        "design_rule",
+        "equation",
+        "material",
+        "failure_mode",
+        "test_method",
+        "decision_method",
+        "case_study",
+        "lesson_learned",
+        "concept",
+    }
+)
 
 
 def key_length_ok(key: str) -> bool:

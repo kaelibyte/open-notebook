@@ -53,6 +53,7 @@ class OntologyReadiness:
             "verifier_configured",
             "verifier_digest",
             "verifier_preflight",
+            "evidence_store",
         )
 
     def _failing(self, *check_ids: str) -> tuple[str, ...]:
@@ -106,6 +107,29 @@ async def _ask_default_checks() -> dict[str, bool]:
     return checks
 
 
+async def _evidence_store_check() -> bool:
+    """Can the review keep the evidence it binds an approval to?
+
+    The review writes a content-addressed verification bundle before it
+    records a decision, so a deployment whose decision tables are missing (a
+    database migrated only partly) would record an approval whose evidence it
+    cannot keep. Publication refuses rather than losing it.
+    """
+    from open_notebook.database.repository import repo_query
+
+    try:
+        rows = await repo_query("INFO FOR DB;")
+    except Exception:
+        logger.debug("Ontology evidence store could not be evaluated")
+        return False
+    tables = rows.get("tables") if isinstance(rows, dict) else None
+    return isinstance(tables, dict) and {
+        "ontology_snapshot_review",
+        "ontology_snapshot_publication",
+        "ontology_verification_bundle",
+    }.issubset(tables)
+
+
 def _publication_checks(settings: OntologySettings) -> dict[str, bool]:
     from open_notebook.ontology.verifier import get_verifier_status
 
@@ -148,6 +172,7 @@ async def evaluate_readiness(
     checks.update(await _local_file_import_checks())
     checks.update(await _ask_default_checks())
     checks.update(_publication_checks(settings))
+    checks["evidence_store"] = await _evidence_store_check()
 
     import_checks = (
         "app_password",
@@ -169,6 +194,7 @@ async def evaluate_readiness(
         "verifier_configured",
         "verifier_digest",
         "verifier_preflight",
+        "evidence_store",
     )
     issues = tuple(check_id for check_id, passed in checks.items() if not passed)
     return OntologyReadiness(

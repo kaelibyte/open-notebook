@@ -29,6 +29,7 @@ pinned v2 image):
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
@@ -136,6 +137,37 @@ TABLE_LINKS: dict[str, dict[str, str]] = {
     "ontology_gap": {
         "corpus": "ontology_corpus",
         "assertion": "ontology_assertion",
+    },
+    # Review, publication and audit rows (issue #21). Every link is typed so a
+    # decision naming a record that does not exist fails its batch instead of
+    # storing a dangling pointer in the audit.
+    "ontology_snapshot_review": {
+        "corpus": "ontology_corpus",
+        "snapshot": "ontology_snapshot",
+        "supersedes_review": "ontology_snapshot_review",
+    },
+    "ontology_snapshot_publication": {
+        "corpus": "ontology_corpus",
+        "snapshot": "ontology_snapshot",
+        "review": "ontology_snapshot_review",
+        "previous_snapshot": "ontology_snapshot",
+    },
+    "ontology_snapshot_supersession": {
+        "corpus": "ontology_corpus",
+        "snapshot": "ontology_snapshot",
+        "assertion": "ontology_assertion",
+        "superseded_revision": "ontology_assertion_revision",
+        "replacement_revision": "ontology_assertion_revision",
+        "review": "ontology_snapshot_review",
+    },
+    "ontology_verification_bundle": {
+        "corpus": "ontology_corpus",
+        "snapshot": "ontology_snapshot",
+    },
+    "ontology_gap_status": {
+        "corpus": "ontology_corpus",
+        "gap": "ontology_gap",
+        "review": "ontology_snapshot_review",
     },
 }
 
@@ -978,6 +1010,174 @@ async def read_snapshot_items(
 _KEY_PROJECTED: set[str] = set()
 
 
+async def _decision_listing(
+    table: str, corpus_id: str, notebook_ids: Sequence[str] | None
+) -> list[dict[str, Any]]:
+    """A corpus' decision rows of one table, read one at a time.
+
+    A decision row is read whole by its own id and filtered in Python, the
+    same way snapshots are: on this driver a ``SELECT *`` over several rows
+    collapses to one row, and reading through ``key`` returned nothing at all
+    for some tables, which would silently drop decisions from a history.
+    """
+    scope = await resolve_scope(corpus_id, notebook_ids, include_bindings=False)
+    archive = await get_corpus(scope.corpus_id)
+    if archive.get("lifetime_archived"):
+        return []
+    rows: list[dict[str, Any]] = []
+    for record_id in await _read_ids(table):
+        row = await _read_one(table, _ident(record_id))
+        if row is None or _as_id(row.get("corpus")) != scope.corpus_id:
+            continue
+        row.setdefault("id", record_id)
+        rows.append(decode_decision(row))
+    return rows
+
+
+async def list_snapshot_records(
+    corpus_id: str, notebook_ids: Sequence[str] | None
+) -> list[dict[str, Any]]:
+    """Every snapshot row this corpus ever staged, published or failed.
+
+    A snapshot record is corpus-wide (it holds keys and digests, never source
+    text), so a history read needs the live notebook scope to resolve but not
+    to filter the rows: the evidence a history links to is filtered when it is
+    read. An archived corpus reads no rows, exactly as every other read.
+    """
+    scope = await resolve_scope(corpus_id, notebook_ids, include_bindings=False)
+    archive = await get_corpus(scope.corpus_id)
+    if archive.get("lifetime_archived"):
+        return []
+    return await _read_table(
+        "ontology_snapshot",
+        {"corpus": _bind_id(scope.corpus_id)},
+        where="corpus = $corpus",
+    )
+
+
+async def list_snapshot_records_for(
+    snapshot_ids: Iterable[str],
+) -> dict[str, dict[str, Any]]:
+    """Whole rows for specific snapshots, read by id."""
+    rows: dict[str, dict[str, Any]] = {}
+    for snapshot_id in snapshot_ids:
+        record = await _read_one(
+            "ontology_snapshot", _ident(parse_snapshot_id(snapshot_id))
+        )
+        if record is not None:
+            record.setdefault("id", snapshot_id)
+            rows[snapshot_id] = record
+    return rows
+
+
+async def list_gap_events(
+    corpus_id: str, notebook_ids: Sequence[str] | None
+) -> list[dict[str, Any]]:
+    """The append-only placement of every gap into every reviewed snapshot.
+
+    A gap is corpus-wide metadata; its assertions and evidence are not, so a
+    caller reads this history and resolves each cited assertion through the
+    scoped assertion read before showing it.
+    """
+    return await _decision_listing("ontology_gap_status", corpus_id, notebook_ids)
+
+
+async def list_review_decisions(
+    corpus_id: str, notebook_ids: Sequence[str] | None
+) -> list[dict[str, Any]]:
+    """Every snapshot review decision of a corpus."""
+    return await _decision_listing("ontology_snapshot_review", corpus_id, notebook_ids)
+
+
+async def list_publications(
+    corpus_id: str, notebook_ids: Sequence[str] | None
+) -> list[dict[str, Any]]:
+    """Every publication decision of a corpus, oldest first by recording time."""
+    rows = await _decision_listing(
+        "ontology_snapshot_publication", corpus_id, notebook_ids
+    )
+    # Ties on ``created`` are broken by key so a history read is stable; the
+    # pointer replay orders by the replacement chain rather than by time.
+    rows.sort(
+        key=lambda row: (str(row.get("created") or ""), str(row.get("key") or ""))
+    )
+    return rows
+
+
+async def list_supersessions(
+    corpus_id: str, notebook_ids: Sequence[str] | None
+) -> list[dict[str, Any]]:
+    """Every supersession a publication recorded."""
+    return await _decision_listing(
+        "ontology_snapshot_supersession", corpus_id, notebook_ids
+    )
+
+
+async def list_superseded_assertions(
+    corpus_id: str, notebook_ids: Sequence[str] | None
+) -> set[str]:
+    """Revision keys the audit history shows as superseded.
+
+    A rejected or superseded revision cannot govern a matrix, so the
+    applicability read subtracts these before it answers.
+    """
+    rows = await list_supersessions(corpus_id, notebook_ids)
+    return {
+        str(row.get("superseded_revision_key"))
+        for row in rows
+        if row.get("superseded_revision_key")
+    }
+
+
+async def read_snapshot_items_unscoped(
+    snapshot_id: str,
+) -> dict[str, list[dict[str, Any]]]:
+    """Every record one snapshot lists, without a notebook scope.
+
+    The semantic review exports snapshot *candidates*, and an export is not an
+    evidence read: it carries locators and digests, never cited text. The
+    candidate export is additionally gated by the caller's live membership
+    before it runs, so a snapshot of a notebook the caller cannot reach is
+    never reviewed. Nothing else in this module may call this function.
+    """
+    parse_snapshot_id(snapshot_id)
+    items: list[dict[str, Any]] = []
+    for item_id in await _read_ids("ontology_snapshot_item"):
+        item = await _read_one("ontology_snapshot_item", _ident(item_id))
+        if item is None or _as_id(item.get("snapshot")) != _as_id(snapshot_id):
+            continue
+        items.append(item)
+    grouped: dict[str, list[str]] = {}
+    for item in items:
+        grouped.setdefault(str(item.get("table_name")), []).append(
+            str(item.get("record_key"))
+        )
+    result: dict[str, list[dict[str, Any]]] = {}
+    for table, keys in sorted(grouped.items()):
+        if table not in KEY_FIELDS:
+            continue
+        rows: list[dict[str, Any]] = []
+        for key in keys:
+            row = await _read_one(*_split_id(key))
+            if row is not None:
+                row.setdefault("id", key)
+                rows.append(row)
+        result[table] = rows
+    return result
+
+
+async def snapshot_item_counts(snapshot_id: str) -> dict[str, int]:
+    """How many records of each table one snapshot lists."""
+    counts: dict[str, int] = {}
+    for item_id in await _read_ids("ontology_snapshot_item"):
+        item = await _read_one("ontology_snapshot_item", _ident(item_id))
+        if item is None or _as_id(item.get("snapshot")) != _as_id(snapshot_id):
+            continue
+        table = str(item.get("table_name"))
+        counts[table] = counts.get(table, 0) + 1
+    return counts
+
+
 # --------------------------------------------------------------------------
 # Staging
 
@@ -1105,6 +1305,7 @@ _SNAPSHOT_CREATE = (
     "type::thing('notebook', $nb)), "
     "notebook_keys = $_ckeys, expected_item_count = $_cexpected, "
     "staged_item_count = 0, batch_count = 0, binding_generation = 0, "
+    "review_version = 0, review_state = 'pending', "
     "parent_snapshot = IF $_cparent_ident = NONE THEN NONE ELSE "
     "type::thing($_cparent_type, $_cparent_ident) END, "
     "mapping_version = $_cmapping, shapes_version = $_cshapes, "
@@ -1425,6 +1626,8 @@ async def publish_snapshot(
     expected_binding_generation: int,
     expected_previous_snapshot: str | None = None,
     baseline_snapshot: str | None = None,
+    extra_guards: Mapping[str, Any] | None = None,
+    extra_statements: str = "",
 ) -> PublicationResult:
     """Atomically make one staged snapshot the corpus' active snapshot.
 
@@ -1442,6 +1645,11 @@ async def publish_snapshot(
     :class:`PublishConflict` names the reason. Two concurrent publishers of
     one snapshot therefore produce exactly one winner; the loser leaves the
     previous active snapshot in place.
+
+    ``extra_guards`` adds variables (bound) and ``extra_statements`` adds
+    statements to the same transaction, appended after the pointer updates and
+    run before the commit: the review and publication history a caller writes
+    for this publish commits with it or not at all.
     """
     parsed_corpus = parse_corpus_id(corpus_id)
     parsed_snapshot = parse_snapshot_id(snapshot_id)
@@ -1560,10 +1768,21 @@ async def publish_snapshot(
             "snapshot_ids = array::distinct(array::append(snapshot_ids OR [], "
             f"{canonical_json(parsed_snapshot)}));",
             f"UPDATE {snapshot_literal} SET status = 'published', "
-            "published_at = time::now(), failed_reason = NONE;",
+            "published_at = time::now(), failed_reason = NONE WHERE "
+            "status = 'staged';",
             "UPDATE ontology_snapshot SET status = 'superseded' "
             f"WHERE corpus = {corpus_literal} "
             f"AND status = 'published' AND id != {snapshot_literal};",
+            # Other candidates of the corpus stop being candidates once one
+            # of them is published: the reviewer reviewed them against the
+            # snapshot this publish replaced, so their approval would name a
+            # baseline that is no longer active. The publish is still allowed
+            # to proceed (a superseded application makes the outcome explicit
+            # rather than silently re-basing an approved candidate).
+            "UPDATE ontology_snapshot SET review_state = 'superseded', "
+            "lifecycle_reason = 'sibling_published' "
+            f"WHERE corpus = {corpus_literal} AND status = 'staged' "
+            f"AND id != {snapshot_literal};",
         ]
     )
     # The pointer is re-checked inside the writing transaction: the checks
@@ -1583,11 +1802,19 @@ async def publish_snapshot(
     variables["guard_scope"] = scope
     variables["guard_scope_sha256"] = sha256_text(canonical_json(scope))
     variables["guard_count"] = expected_item_count
+    for name, value in (extra_guards or {}).items():
+        if name in variables:
+            raise InvalidInputError(f"{name} is reserved by the publish transaction")
+        variables[name] = value
     # A source invalidation that commits after the reads above advances the
     # binding generation without moving the pointer, so it is re-checked here
     # too: publishing rows that cited a source deleted meanwhile is exactly
     # what the generation exists to prevent.
-    guarded = _pointer_guard(parsed_corpus, generation_step + pointer_condition) + body
+    guarded = (
+        _pointer_guard(parsed_corpus, generation_step + pointer_condition)
+        + body
+        + (" " + extra_statements if extra_statements else "")
+    )
     committed, detail, _ = await _transaction(
         "BEGIN TRANSACTION; " + guarded + " COMMIT TRANSACTION;", variables
     )
@@ -1757,25 +1984,37 @@ async def invalidate_source_bindings(
 
 
 __all__ = [
+    "APPEND_ONLY_TABLES",
     "BASELINE_EXPLICIT_EMPTY",
     "MAPPING_VERSION",
     "MAX_BATCH_ITEMS",
     "PublishConflict",
     "SHAPES_VERSION",
     "TABLE_LINKS",
+    "append_decision",
     "bump_binding_generation",
     "create_corpus",
+    "decode_decision",
+    "decision_rows",
     "get_active_snapshot_id",
     "get_binding_generation",
     "get_corpus",
+    "get_decision",
     "get_snapshot",
     "invalidate_source_bindings",
     "list_assets",
     "list_assertions",
     "list_evidence",
     "list_extractions",
+    "list_gap_events",
     "list_gaps",
     "list_passages",
+    "list_publications",
+    "list_review_decisions",
+    "list_snapshot_records",
+    "list_snapshot_records_for",
+    "list_superseded_assertions",
+    "list_supersessions",
     "list_references",
     "list_review_events",
     "list_segments",
@@ -1786,7 +2025,128 @@ __all__ = [
     "parse_source_id",
     "publish_snapshot",
     "read_snapshot_items",
+    "read_snapshot_items_unscoped",
     "resolve_scope",
+    "snapshot_item_counts",
     "stage_batch",
     "stale_evidence",
 ]
+
+
+# --------------------------------------------------------------------------
+# Snapshot decision rows (append-only)
+
+#: Tables whose rows are written by the review and publication modules and are
+#: never rewritten: a correction is a new row.
+APPEND_ONLY_TABLES = frozenset(
+    {
+        "ontology_snapshot_review",
+        "ontology_snapshot_publication",
+        "ontology_snapshot_supersession",
+        "ontology_verification_bundle",
+        "ontology_gap_status",
+        "ontology_review_event",
+    }
+)
+
+#: Fields a decision row may store as JSON: SCHEMAFULL types them as objects,
+#: so a list is stored as its canonical JSON text and read back here.
+_JSON_TEXT_FIELDS = frozenset({"evidence", "binding", "findings", "digests", "details"})
+
+
+def _decision_record(table: str, record: Mapping[str, Any]) -> dict[str, Any]:
+    """A decision row in the shape its SCHEMAFULL fields accept."""
+    encoded = dict(record)
+    for name in _JSON_TEXT_FIELDS & set(encoded):
+        value = encoded[name]
+        if value is not None and not isinstance(value, str):
+            encoded[name] = canonical_json(value)
+    return encoded
+
+
+def decode_decision(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A decision row as data: JSON-text fields parsed back."""
+    decoded = dict(row)
+    for name in _JSON_TEXT_FIELDS:
+        value = decoded.get(name)
+        if isinstance(value, str):
+            try:
+                decoded[name] = json.loads(value)
+            except ValueError:
+                continue
+    return decoded
+
+
+async def append_decision(table: str, record: Mapping[str, Any], key: str) -> None:
+    """Insert one append-only decision row, or confirm the same one exists.
+
+    A replay of the same decision produces the same row; a *different*
+    decision on the same version produces a different key, so nothing is ever
+    overwritten. ``key`` is the row's deterministic identity.
+    """
+    if table not in APPEND_ONLY_TABLES or table not in KEY_FIELDS:
+        raise InvalidInputError(f"{table} is not an append-only decision table")
+    validated = validate_record_id(key, label=f"{table} key")
+    existing = await _read_one(table, _ident(validated))
+    if existing is not None:
+        return
+    prepared = _decision_record(table, {**record, "key": validated})
+    statement = _write_statement(table, prepared, 0)
+    # A concurrent reviewer can make this insert lose a read/write conflict;
+    # the transaction helper reports that as a retriable failure, so the
+    # insert is retried like every other write in this module.
+    last = ""
+    for attempt in range(1, DELETE_MAX_ATTEMPTS + 1):
+        committed, detail, _ = await _transaction(
+            "BEGIN TRANSACTION; " + statement + " COMMIT TRANSACTION;", {}
+        )
+        if committed:
+            return
+        last = detail
+        if "conflict" not in detail.lower() or attempt == DELETE_MAX_ATTEMPTS:
+            break
+        await asyncio.sleep(DELETE_RETRY_DELAY_SECONDS * attempt)
+    existing = await _read_one(table, _ident(validated))
+    if existing is not None:
+        return
+    raise DatabaseOperationError(f"Could not write {validated}: {last}")
+
+
+async def decision_rows(table: str, record_ids: Iterable[str]) -> list[dict[str, Any]]:
+    """Whole rows for specific decision keys, in the order given.
+
+    ``_read_one`` projects the table's declared fields, which exclude the
+    ``created`` timestamp another step added, so a read that needs a row's
+    recording time (ordering an audit) asks for it explicitly.
+    """
+    rows: list[dict[str, Any]] = []
+    fields = (
+        "key, review_id, publication_id, status_key, event_key, snapshot, "
+        "snapshot_key, previous_snapshot, previous_snapshot_key, actor, "
+        "occurred_at, created, digests, binding, evidence, findings, "
+        "supersedes_review, kind, decision, rationale, gap_key, status, "
+        "disposition, reason, review, review_key, superseded_revision_key, "
+        "replacement_revision_key, binding_generation"
+    )
+    for raw in record_ids:
+        # A listing may hand the key back as a record (this driver round-trips
+        # ``key`` as a record id), so it is normalised to text first.
+        record_id = _as_id(raw)
+        table_name, identifier = _split_id(record_id)
+        if table_name != table:
+            raise InvalidInputError(f"{record_id} is not a {table} record")
+        row = await _first(
+            f"SELECT {fields} FROM ONLY type::thing($table, $ident);",
+            {"table": table_name, "ident": identifier},
+        )
+        if row is not None:
+            row.setdefault("id", record_id)
+            rows.append(decode_decision(row))
+    return rows
+
+
+async def get_decision(table: str, key: str) -> dict[str, Any] | None:
+    if table not in APPEND_ONLY_TABLES:
+        raise InvalidInputError(f"{table} is not an append-only decision table")
+    row = await _read_one(table, _ident(validate_record_id(key)))
+    return decode_decision(row) if row is not None else None

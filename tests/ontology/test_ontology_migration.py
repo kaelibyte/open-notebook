@@ -1,10 +1,11 @@
-"""Migrations 29 and 30 add the ontology schema without touching existing data.
+"""Migrations 29, 30 and 31 add the ontology schema without touching existing data.
 
-Both migrations are additive: an existing notebook database must keep every
-notebook, source and reference across an up/down cycle, and the ontology
+All three migrations are additive: an existing notebook database must keep
+every notebook, source and reference across an up/down cycle, and the ontology
 tables must disappear cleanly on the way down so the same database can be
-migrated again. Each step is checked on its own, so a rollback of the step that
-added import jobs leaves the ontology schema from step 29 in place.
+migrated again. Each step is checked on its own, so a rollback of the review
+step leaves the import tables from step 30 in place, and a rollback of that
+step leaves the ontology schema from step 29 in place.
 """
 
 from __future__ import annotations
@@ -49,20 +50,36 @@ async def _tables() -> set[str]:
 def test_migration_adds_and_removes_the_ontology_schema() -> None:
     dbsupport.migrate()
     dbsupport.seed_notebooks_and_sources()
-    assert dbsupport.run(_version()) == 30
+    assert dbsupport.run(_version()) == 31
 
     tables = dbsupport.run(_tables())
     assert "ontology_import_job" in tables
+    assert "ontology_snapshot_review" in tables
     import_sql = (MIGRATIONS / "30.surrealql").read_text().lower()
     assert "ontology_import_job" in import_sql
     assert "schemafull" in import_sql and "permissions none" in import_sql
-    # A rollback removes the import job table only: the snapshot schema stays.
+    # A rollback of the review step removes its own tables only: the import
+    # and snapshot schemas stay.
+    dbsupport.run(_migrate_down())
+    assert dbsupport.run(_version()) == 30
+    tables = dbsupport.run(_tables())
+    for table in (
+        "ontology_snapshot_review",
+        "ontology_snapshot_publication",
+        "ontology_snapshot_supersession",
+        "ontology_verification_bundle",
+        "ontology_gap_status",
+    ):
+        assert table not in tables, table
+    assert "ontology_import_job" in tables and "ontology_snapshot" in tables
+    # A rollback of the import step removes its table only.
     dbsupport.run(_migrate_down())
     assert dbsupport.run(_version()) == 29
     assert "ontology_import_job" not in dbsupport.run(_tables())
     assert "ontology_snapshot" in dbsupport.run(_tables())
     dbsupport.run(_migrate_up())
-    assert dbsupport.run(_version()) == 30
+    dbsupport.run(_migrate_up())
+    assert dbsupport.run(_version()) == 31
 
     tables = dbsupport.run(_tables())
     ontology_tables = [table for table in ALL_TABLES if table.startswith("ontology_")]
@@ -80,6 +97,7 @@ def test_migration_adds_and_removes_the_ontology_schema() -> None:
 
     dbsupport.run(_migrate_down())
     dbsupport.run(_migrate_down())
+    dbsupport.run(_migrate_down())
     assert dbsupport.run(_version()) == 28
     tables = dbsupport.run(_tables())
     for table in ontology_tables:
@@ -93,7 +111,8 @@ def test_migration_adds_and_removes_the_ontology_schema() -> None:
     # Migrating again restores the schema in the same database.
     dbsupport.run(_migrate_up())
     dbsupport.run(_migrate_up())
-    assert dbsupport.run(_version()) == 30
+    dbsupport.run(_migrate_up())
+    assert dbsupport.run(_version()) == 31
     tables = dbsupport.run(_tables())
     for table in ontology_tables:
         assert table in tables, table
