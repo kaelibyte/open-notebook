@@ -29,7 +29,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from open_notebook.exceptions import InvalidInputError
 from open_notebook.ontology import catalog
-from open_notebook.ontology.models import make_key, sha256_text, validate_record_id
+from open_notebook.ontology.models import make_key, validate_record_id
 
 #: The state of a designation that says neither release nor draft. Kept local
 #: so this module and :mod:`open_notebook.ontology.catalog` stay independent.
@@ -558,19 +558,6 @@ def usage_summary(
     return summary
 
 
-def mention_digest(mention: ReferenceMention) -> str:
-    """A stable digest of a mention, so a replay matches the same one."""
-    return sha256_text(
-        "\n".join(
-            [
-                mention.relation,
-                mention.designation or "",
-                str(mention.locator),
-            ]
-        )
-    )
-
-
 __all__ = (
     "FAMILY_ONLY",
     "INFORMATIVE",
@@ -590,7 +577,6 @@ __all__ = (
     "classify_reference",
     "extract_mentions",
     "gap_item",
-    "mention_digest",
     "record_iri",
     "reference_item",
     "reference_key",

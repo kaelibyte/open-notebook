@@ -115,11 +115,6 @@ def claim_segments(segments: Iterable[Segment]) -> list[Segment]:
     return [segment for segment in segments if _claimable(segment)]
 
 
-#: Labels in the corpus' tables that name what they compare, beyond the
-#: header text a table prints.
-DEFAULT_TERMINOLOGY: dict[str, str] = {}
-
-
 def normalize_document(
     *,
     corpus: str,
@@ -347,7 +342,6 @@ def edition_candidates(items: Iterable[StagedItem]) -> list[dict[str, Any]]:
 
 
 __all__ = (
-    "DEFAULT_TERMINOLOGY",
     "EDITION_CHECK",
     "MAX_CLAIM_CHARS",
     "NormalizedDocument",

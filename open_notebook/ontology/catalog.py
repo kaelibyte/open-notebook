@@ -1199,27 +1199,6 @@ def edition_iri(key: str) -> str:
     return shared_iri("ontology_edition", key)
 
 
-def designation_iri(designation: str) -> str:
-    """A urn:racn IRI for a designation that has no catalogue record."""
-    slug = re.sub(r"[^a-z0-9]+", "-", designation.lower()).strip("-")
-    return f"urn:racn:designation:{slug}"
-
-
-def family_iri_for(designation: str) -> str:
-    return family_iri(str(make_key("ontology_spec_family", designation)))
-
-
-def edition_iri_for(designation: str) -> str:
-    return edition_iri(
-        str(make_key("ontology_edition", _family_of(designation), designation))
-    )
-
-
-def _family_of(designation: str) -> str:
-    family = re.sub(r":.*$", "", designation)
-    return family
-
-
 def check_representation_item(
     *,
     corpus: str,
@@ -1294,12 +1273,9 @@ __all__ = (
     "UNKNOWN_STATE",
     "UNRECOGNISED",
     "check_representation_item",
-    "designation_iri",
     "edition_iri",
-    "edition_iri_for",
     "edition_item",
     "family_iri",
-    "family_iri_for",
     "family_item",
     "parse_designation",
     "parse_file_name",
