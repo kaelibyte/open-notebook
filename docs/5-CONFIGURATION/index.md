@@ -81,7 +81,7 @@ Set `OPEN_NOTEBOOK_PASSWORD` for anything reachable beyond your own machine. Wit
 
 ### Ontology mode (opt-in)
 
-Ontology mode is off by default and only registers its API when both the feature flag and an app password are set. A protected installation additionally needs a separate operator identity and credential, approved local model/embedding/parser endpoints, and a digest-pinned Open Ontologies executable for publication. Start with [Ontology mode](ontology.md).
+Ontology mode is off by default and only registers its API when both the feature flag and an app password are set. A protected installation additionally needs a separate operator identity and credential, approved local model/embedding/parser endpoints, and a digest-pinned Open Ontologies executable for publication. Start with [Ontology mode](ontology.md), and follow the [release and recovery runbook](../7-DEVELOPMENT/ontology-release-runbook.md) before the first release.
 
 ---
 

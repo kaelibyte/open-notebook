@@ -56,5 +56,6 @@ What this makes easier, what it makes harder, what to watch. (bullets)
 | [ADR-013](ADR-013-objectmodel-get-error-contract.md) | ObjectModel.get raises NotFoundError only for a missing record | Accepted |
 | [ADR-014](ADR-014-same-host-cors-without-password.md) | Same-host CORS default when no password is set | Accepted |
 | [ADR-0XX](ADR-0XX-ontology-applicability-and-conflicts.md) | Applicability is decided from what is known, and never by a candidate | Accepted |
+| [ADR-0XX](ADR-0XX-ontology-release-archive-and-replay.md) | A release is replayable offline from a content-addressed archive | Accepted |
 | [PDR-001](PDR-001-single-user-first.md) | Single-user first; don't preclude multi-user | Accepted |
 | [PDR-002](PDR-002-provider-agnostic-core.md) | Provider-agnostic core by default | Accepted |
