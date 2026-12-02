@@ -119,6 +119,12 @@ ONTOLOGY_AXIOM_PREDICATES = frozenset(
 #: merely mentions "subClassOf" stays a record.
 SCHEMA_ASSERTION_KINDS = frozenset({"ontology_axiom", "tbox"})
 
+#: The one TBox predicate the graph draws. The other axiom predicates are
+#: stated in the export's ``schema.ttl`` but have no edge shape a reader can
+#: follow between two class nodes, so the graph shows ``subClassOf`` alone
+#: rather than inventing a drawing for the rest.
+CLASS_HIERARCHY_PREDICATE = "subClassOf"
+
 #: What an export does and does not say about the evidence it cites. It is
 #: written into every manifest, because the export carries locators and
 #: digests, never the cited text itself.

@@ -14,6 +14,12 @@ import {
   SnapshotState,
   StaleReview,
 } from '@/lib/types/ontology'
+import type {
+  GraphApplicabilityView,
+  GraphLineage,
+  GraphProjection,
+  GraphQuery,
+} from '@/lib/types/ontology-graph'
 
 /**
  * A remote failure carries the API's own wording. Ontology refusals are
@@ -186,6 +192,66 @@ export const ontologyApi = {
   }): Promise<ReviewDecision> => {
     try {
       const response = await apiClient.post<ReviewDecision>('/ontology/reviews', params)
+      return response.data
+    } catch (error) {
+      throw toOntologyError(error)
+    }
+  },
+
+  /**
+   * The corpus as one scoped projection: its statements, references and
+   * schema, with the provenance of every node and edge.
+   *
+   * The request names the corpus and the notebooks, as every ontology read
+   * does; a notebook the caller does not reach contributes nothing, and the
+   * server refuses an unscopeable corpus instead of answering an empty graph.
+   */
+  graph: async (request: GraphQuery): Promise<GraphProjection> => {
+    try {
+      const response = await apiClient.get<GraphProjection>('/ontology/graph', {
+        params: {
+          corpus: request.corpusId,
+          notebook_ids: request.notebookIds.join(','),
+          ...(request.snapshotId ? { snapshot_id: request.snapshotId } : {}),
+          ...(request.mode ? { mode: request.mode } : {}),
+          ...(request.focus ? { focus: request.focus } : {}),
+          ...(request.depth ? { depth: request.depth } : {}),
+          ...(request.query && request.query.trim() ? { query: request.query.trim() } : {}),
+        },
+      })
+      return response.data
+    } catch (error) {
+      throw toOntologyError(error)
+    }
+  },
+
+  /** One recorded matrix's rows keyed by assertion, for the graph's overlay. */
+  graphApplicability: async (params: {
+    corpus: string
+    notebook_ids: string[]
+    matrix_id: string
+  }): Promise<GraphApplicabilityView> => {
+    try {
+      const response = await apiClient.post<GraphApplicabilityView>(
+        '/ontology/graph/applicability',
+        params,
+      )
+      return response.data
+    } catch (error) {
+      throw toOntologyError(error)
+    }
+  },
+
+  /** A snapshot's publication chain, with a diff per consecutive snapshot. */
+  graphLineage: async (request: Omit<GraphQuery, 'mode' | 'focus' | 'depth' | 'query'>): Promise<GraphLineage> => {
+    try {
+      const response = await apiClient.get<GraphLineage>('/ontology/graph/lineage', {
+        params: {
+          corpus: request.corpusId,
+          notebook_ids: request.notebookIds.join(','),
+          ...(request.snapshotId ? { snapshot_id: request.snapshotId } : {}),
+        },
+      })
       return response.data
     } catch (error) {
       throw toOntologyError(error)
