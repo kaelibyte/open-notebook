@@ -36,7 +36,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Collection, Iterable, Mapping, Sequence
 
 from open_notebook.exceptions import (
     ConfigurationError,
@@ -1277,9 +1277,16 @@ async def _exit_target(
         ]
         if held:
             target = {"kind": "edition", "value": held[0], "status": "held"}
-            rows = _claim_rows_for_edition(
-                view, held[0], evidence_all, "edition", editions=editions
-            )
+            if len(held) > 1:
+                # "Compare ISO 1402:2015 with ISO 1402:2019": every held
+                # edition the question names contributes its requirements.
+                target["editions"] = list(held)
+            for designation in held:
+                for row in _claim_rows_for_edition(
+                    view, designation, evidence_all, "edition", editions=editions
+                ):
+                    if all(row.evidence_id != known.evidence_id for known in rows):
+                        rows.append(row)
         else:
             target = {
                 "kind": "edition",
@@ -1524,7 +1531,9 @@ def _resolution_names(resolution: Mapping[str, Any]) -> list[str]:
     return names
 
 
-def _link_target(view: SnapshotView, link: Mapping[str, Any]) -> str:
+def _link_target(
+    view: SnapshotView, link: Mapping[str, Any], visited: Collection[str] = ()
+) -> str:
     """The claim a reference points at, whoever staged it.
 
     A reference stages its target either as a direct claim pointer
@@ -1573,8 +1582,11 @@ def _link_target(view: SnapshotView, link: Mapping[str, Any]) -> str:
         }
     else:
         claims = set()
-    # One deterministic neighbour per reference keeps the hop bound meaningful.
-    return sorted(claims)[0] if claims else ""
+    # One deterministic neighbour per reference keeps the hop bound meaningful;
+    # a claim the walk already holds is skipped, so a reference still leads
+    # somewhere on the next hop.
+    pending = sorted(claims - set(visited))
+    return pending[0] if pending else ""
 
 
 def _expand_graph(
@@ -1622,7 +1634,7 @@ def _expand_graph(
                     break
                 if str(link.get("resolution") or "") != "resolved":
                     continue
-                neighbour = _link_target(view, link)
+                neighbour = _link_target(view, link, visited)
                 if not neighbour or neighbour in visited:
                     continue
                 visited.add(neighbour)

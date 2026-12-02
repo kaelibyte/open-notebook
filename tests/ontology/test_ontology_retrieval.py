@@ -825,3 +825,39 @@ def test_the_graph_follows_a_reference_that_cites_an_edition(corpus):
     assert retrieval._link_target(view, direct) == sorted(reached)[0]
     unknown = {**link, "target_iri": "urn:racn:ontology_edition/does-not-exist"}
     assert retrieval._link_target(view, unknown) == ""
+
+
+def test_a_comparison_retrieves_every_edition_it_names(corpus):
+    registry = _retrieve(corpus, "Compare ISO 1402:2015 with ISO 1402:2019")
+    target = registry.diagnostics["target"]
+    assert target["kind"] == "edition"
+    assert target["status"] == "held"
+    assert target["editions"] == ["ISO 1402:2015", "ISO 1402:2019"]
+    editions = {row.edition for row in registry.rows if row.tier == "edition"}
+    assert editions == {"ISO 1402:2015", "ISO 1402:2019"}
+
+
+def test_a_hop_skips_a_claim_the_walk_already_holds(corpus):
+    view = dbsupport.run(retrieval._view(_scope(corpus)))
+    edition = next(
+        str(row.get("key"))
+        for row in view.table("ontology_edition")
+        if "2015" in str(row.get("label"))
+    )
+    link = {
+        "target_iri": retrieval._edition_iri(edition),
+        "relation": "informative",
+        "resolution": "resolved",
+    }
+    first = retrieval._link_target(view, link)
+    assert first
+    # Holding the first neighbour, the reference still leads to another one
+    # instead of resolving to nothing.
+    second = retrieval._link_target(view, link, {first})
+    assert second and second != first
+    all_claims = {
+        str(row.get("key"))
+        for row in view.table("ontology_assertion")
+        if retrieval._edition_of(view, str(row.get("key"))) == "ISO 1402:2015"
+    }
+    assert retrieval._link_target(view, link, all_claims) == ""
