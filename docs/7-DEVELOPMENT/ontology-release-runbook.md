@@ -46,6 +46,15 @@ secret files are recorded by digest only and are **not** copied: keep the key
 apart from the backup on purpose, so a stolen backup cannot decrypt the
 database.
 
+The SQLite checkpoint store inside the data volume (`sqlite-db/checkpoints.sqlite`,
+used by the chat graphs) is copied through SQLite's own backup API, so the
+backup is a consistent snapshot even while the application is running. Its
+`-wal`, `-shm` and `-journal` sidecars are not copied separately: a snapshot
+already contains everything a committed transaction wrote, and copying the
+files one at a time can produce a store that restores without its tables while
+every digest matches. Other files in the volume are still copied as files, so
+quiesce long-running writes (podcasts, a bulk import) before backing up.
+
 A configuration file is copied with every secret-looking value replaced by
 `«redacted»`. The shipped deployment reads its secrets from `*_FILE`
 mounts, but a deployment that inlines `OPEN_NOTEBOOK_ENCRYPTION_KEY` or a

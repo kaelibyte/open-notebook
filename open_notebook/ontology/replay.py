@@ -153,13 +153,19 @@ def _reasoning_verdict(result: Mapping[str, Any]) -> tuple[str, str | None]:
 
 
 def _plan_verdict(result: Mapping[str, Any]) -> tuple[str, str | None]:
+    """Judge the plan exactly as the review did.
+
+    The review's plan check passes whenever a risk score was reported, and a
+    high score is handled by requiring an explicit acknowledgement at approval
+    time — ``SemanticReview.gate_problems`` does not forbid it. A replay that
+    applied a stricter rule would fail an acknowledged, publishable release and
+    report a spurious disagreement with its own review.
+    """
     if "error" in result:
         return FAILED, str(result.get("error"))
     risk = result.get("risk_score")
     if risk not in {"low", "medium", "high"}:
         return FAILED, f"the plan reported no usable risk score: {risk!r}"
-    if risk == "high":
-        return FAILED, "the plan reports a high-risk change"
     return PASSED, None
 
 

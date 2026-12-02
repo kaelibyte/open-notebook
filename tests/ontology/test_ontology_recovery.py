@@ -327,3 +327,40 @@ def test_loopback_aliases_count_as_the_live_database() -> None:
         settings_url="ws://127.0.0.1:18001/rpc", live_url="ws://localhost:8000/rpc"
     )
     assert ok is True
+
+
+def test_a_live_sqlite_store_is_snapshotted_consistently(tmp_path: Path) -> None:
+    """The checkpoint store is copied through SQLite, not file by file.
+
+    Copying a database and its WAL separately can read the main file before a
+    checkpoint and the journal after it, leaving a restored store with no
+    tables while every digest matches.
+    """
+    import sqlite3
+
+    paths = _layout(tmp_path)
+    store = paths["data_volume"] / "sqlite-db" / "checkpoints.sqlite"
+    # The fixture writes a placeholder there; replace it with a real database.
+    store.unlink()
+    writer = sqlite3.connect(store)
+    writer.execute("PRAGMA journal_mode=WAL")
+    writer.execute("CREATE TABLE checkpoint(id TEXT)")
+    writer.execute("INSERT INTO checkpoint VALUES ('c1')")
+    writer.commit()
+    try:
+        result = recovery.write_backup(tmp_path / "backup", _components(paths))
+        assert result.ok
+        restored = (
+            tmp_path / "backup" / "data_volume" / "sqlite-db" / "checkpoints.sqlite"
+        )
+        reader = sqlite3.connect(restored)
+        try:
+            assert reader.execute("SELECT count(*) FROM checkpoint").fetchone() == (1,)
+        finally:
+            reader.close()
+        # No sidecar was backed up as a separate member.
+        names = [member["relative"] for member in result.manifest["members"]]
+        assert not any(name.endswith(("-wal", "-shm", "-journal")) for name in names)
+        assert recovery.verify_backup(tmp_path / "backup") == []
+    finally:
+        writer.close()

@@ -189,6 +189,10 @@ def _walk_tree_reporting(
         directories.sort()
         for name in sorted(names):
             path = Path(current) / name
+            if name.endswith(_SQLITE_SUFFIXES):
+                # Owned by the database file beside them; the backup API
+                # snapshots their committed contents.
+                continue
             info = path.lstat()
             if stat.S_ISLNK(info.st_mode):
                 # A symlink is copied as its target by the operator's tool of
@@ -203,6 +207,36 @@ def _walk_tree_reporting(
     return files, skipped
 
 
+#: SQLite sidecar files. They belong to the database that owns them and are
+#: never backed up separately: the snapshot taken by the backup API already
+#: contains everything a committed transaction wrote.
+_SQLITE_SUFFIXES = ("-wal", "-shm", "-journal")
+
+
+def _is_sqlite_database(path: Path) -> bool:
+    """True when the file is a SQLite database (its header names one)."""
+    try:
+        with path.open("rb") as handle:
+            return handle.read(16) == b"SQLite format 3\x00"
+    except OSError:
+        return False
+
+
+def _copy_sqlite_snapshot(source: Path, destination: Path) -> None:
+    """Copy a SQLite database through its backup API, consistently."""
+    import sqlite3
+
+    reader = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
+    try:
+        writer = sqlite3.connect(destination)
+        try:
+            reader.backup(writer)
+        finally:
+            writer.close()
+    finally:
+        reader.close()
+
+
 def _copy_tree(source: Path, destination: Path) -> tuple[list[BackupMember], list[str]]:
     members: list[BackupMember] = []
     skipped: list[str] = []
@@ -211,6 +245,14 @@ def _copy_tree(source: Path, destination: Path) -> tuple[list[BackupMember], lis
     for relative, path in walked:
         target = destination / relative
         target.parent.mkdir(parents=True, exist_ok=True)
+        if _is_sqlite_database(path):
+            # The chat graphs keep a live SqliteSaver database in this volume.
+            # Copying a database and its journal files one at a time can read
+            # the main file before a checkpoint and the journal after it, so
+            # the restored store is unusable even though every digest matches.
+            # SQLite's own backup API takes a consistent snapshot instead.
+            _copy_sqlite_snapshot(path, target)
+            continue
         shutil.copyfile(path, target)
         # A restored verifier that lost its executable bit is not a usable
         # verifier, and the deployment mounts it as an executable. Permission

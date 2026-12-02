@@ -422,3 +422,22 @@ def test_a_certificate_from_another_run_proves_nothing(
     binding = replay._certificate_binding(contents)
     assert binding["status"] == replay.FAILED
     assert "does not contain" in binding["reason"]
+
+
+def test_a_high_risk_plan_does_not_fail_the_replay() -> None:
+    """Replay must apply the review's rule, not a stricter one.
+
+    The review passes a plan check whenever a risk score was reported, and
+    handles a high score by requiring acknowledgement at approval. A replay
+    that rejected it would fail an acknowledged, publishable release and
+    report a spurious disagreement.
+    """
+    status, reason = replay._plan_verdict({"risk_score": "high"})
+    assert status == replay.PASSED
+    assert reason is None
+
+
+def test_a_plan_with_no_risk_score_fails() -> None:
+    status, reason = replay._plan_verdict({"risk_score": None})
+    assert status == replay.FAILED
+    assert reason is not None
