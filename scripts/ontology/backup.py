@@ -90,11 +90,16 @@ def create(args: argparse.Namespace) -> int:
             )
         code, log = run_command(substituted)
         if code != 0:
+            # A partial export must never reach the backup: whatever the
+            # command wrote is incomplete, and a file present on disk would
+            # otherwise be archived as a valid database component and verify.
             problems.append(f"the database dump failed: {log.strip()[:500]}")
+            dump_source = None
         elif not any(path.is_file() for path in dump_source.rglob("*")):
             problems.append(
                 "the --dump-command succeeded but wrote no file into {output}"
             )
+            dump_source = None
     else:
         problems.append(
             "no database dump was supplied; pass --dump-file or --dump-command"
@@ -112,6 +117,7 @@ def create(args: argparse.Namespace) -> int:
         component for component in components if component.name == "database"
     )
     database_component.path = dump_source
+    database_component.required = True
 
     try:
         result = recovery.write_backup(
