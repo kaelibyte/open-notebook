@@ -46,6 +46,14 @@ secret files are recorded by digest only and are **not** copied: keep the key
 apart from the backup on purpose, so a stolen backup cannot decrypt the
 database.
 
+A configuration file is copied with every secret-looking value replaced by
+`«redacted»`. The shipped deployment reads its secrets from `*_FILE`
+mounts, but a deployment that inlines `OPEN_NOTEBOOK_ENCRYPTION_KEY` or a
+password in its `.env` would otherwise put that key beside the database dump.
+The backup keeps the key names, which is what a restore needs to reproduce the
+layout; the values stay only on the deployment. The manifest lists which keys
+were redacted.
+
 ```bash
 python scripts/ontology/backup.py create \
   --output /secure/backups/2026-12-02 \
@@ -315,6 +323,7 @@ Copy this into the release record and initial every line.
 - [ ] The deployment is built from the pinned images in `deploy/ontology/README.md`.
 - [ ] `validate_compose.py` passes for the profile being deployed (`--hosted` when hosted).
 - [ ] A backup written with `backup.py create` verifies with `backup.py verify` after a restore.
+- [ ] The backup contains no secret value: the configuration entries are redacted, and the key is kept apart.
 - [ ] The migration drill ran on a disposable restored copy, and every version matched.
 - [ ] `recovery.py feature-off` was rehearsed; the operator knows it drops nothing.
 - [ ] `recovery.py rollback` was rehearsed: stage from the earlier snapshot, review, publish.

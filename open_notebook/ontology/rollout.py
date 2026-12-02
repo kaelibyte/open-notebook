@@ -132,6 +132,14 @@ def held_files(
             {
                 "path": relative,
                 "size_bytes": path.stat().st_size,
+                # A collection is the file's first directory, which is how the
+                # import manifest groups the corpus. A file at the root has no
+                # collection and cannot be attributed to a stage.
+                "collection": (
+                    path.relative_to(root).parts[0]
+                    if len(path.relative_to(root).parts) > 1
+                    else None
+                ),
             }
         )
     return files
@@ -324,6 +332,8 @@ def _blocking(
         reasons.append("outstanding_review")
     if unresolved_cases:
         reasons.append("unresolved_cases")
+    if reconciliation.get("held_not_in_manifest"):
+        reasons.append("undeclared_held_files")
     return reasons
 
 
@@ -334,10 +344,21 @@ def stage_report(
     assertions: Sequence[Mapping[str, Any]],
     unresolved_cases: Sequence[Mapping[str, Any]] = (),
     held: Sequence[Mapping[str, Any]] = (),
+    undeclared: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Everything a release review needs to know about one staged slice."""
     staged = slice_inventory(inventory, scope)
-    reconciliation = reconcile(staged, held)
+    # A held file the manifest omits is a gap in *this* stage when it lives in
+    # one of the stage's collections, so the stage sees it directly instead of
+    # relying on the corpus-level list, which no stage readiness reads.
+    declared = {item.key for item in inventory.items}
+    stage_undeclared = [
+        entry
+        for entry in undeclared
+        if str(entry.get("path") or "") not in declared
+        and scope.accepts(str(entry.get("collection") or ""))
+    ]
+    reconciliation = reconcile(staged, held, undeclared=stage_undeclared)
     coverage = review_coverage(assertions)
     # An empty stage is not "ready": nothing has been rolled out, and a report
     # that called four empty stages ready would say the corpus had been
@@ -369,6 +390,7 @@ def stage_report(
             and reconciliation["complete"]
             and coverage["remaining_manual_review"] == 0
             and not unresolved_cases
+            and not reconciliation["held_not_in_manifest"]
         ),
         "blocking": _blocking(
             has_content, review_supplied, reconciliation, coverage, unresolved_cases
@@ -398,6 +420,11 @@ def rollout_report(
                 assertions=list(assertions_by_stage.get(stage, [])),
                 unresolved_cases=list((unresolved_by_stage or {}).get(stage, [])),
                 held=[entry for entry in undeclared if entry.get("path")],
+                undeclared=[
+                    entry
+                    for entry in undeclared
+                    if entry.get("path") and entry.get("collection")
+                ],
             )
         )
     staged_keys = {

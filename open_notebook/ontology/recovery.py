@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 from dataclasses import dataclass, field
@@ -62,6 +63,52 @@ _MANIFEST_VERSION = 1
 
 class RecoveryError(InvalidInputError):
     """A drill could not be prepared or its result is not trustworthy."""
+
+
+#: A configuration key whose value is a secret. Matched case-insensitively on
+#: the name, so ``OPEN_NOTEBOOK_ENCRYPTION_KEY``, ``SURREAL_PASS`` and a
+#: provider API key are all redacted without naming each one.
+_SECRET_KEY = re.compile(
+    r"(PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ENCRYPTION_KEY|PRIVATE_KEY|"
+    r"CREDENTIAL|_PASS\b)",
+    re.IGNORECASE,
+)
+
+#: What replaces a secret value. It is not a digest: a backup is not the place
+#: to prove a secret was unchanged, and a digest of a password is still an
+#: offline guess target.
+REDACTION = "«redacted»"
+
+
+def _redacted_configuration(data: bytes) -> tuple[bytes, list[str]]:
+    """Replace the value of every secret-looking key, reporting which keys.
+
+    Only ``KEY=value`` and ``KEY: value`` lines are touched, so a file that is
+    not a configuration document at all is copied unchanged. The original bytes
+    stay on the deployment; the backup keeps the key names, which is what a
+    restore needs to reproduce the layout.
+    """
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data, []
+    redacted: list[str] = []
+    lines: list[str] = []
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in line:
+            lines.append(line)
+            continue
+        key, _sep, value = line.partition("=")
+        name = key.strip().lstrip("export ").strip()
+        if name and _SECRET_KEY.search(name) and value.strip():
+            lines.append(
+                f"{key}={REDACTION}\n" if line.endswith("\n") else f"{key}={REDACTION}"
+            )
+            redacted.append(name)
+        else:
+            lines.append(line)
+    return "".join(lines).encode("utf-8"), redacted
 
 
 def _sha256_file(path: Path) -> str:
@@ -334,7 +381,15 @@ def write_backup(
                 continue
             copied_names[component.name].add(path.name)
             target_file = target / path.name
-            shutil.copyfile(path, target_file)
+            # Configuration is copied with every secret-looking value replaced
+            # by a placeholder: a ``.env`` may inline the encryption key or a
+            # password even when the deployment normally reads them from files,
+            # and copying it verbatim would put the key beside the database
+            # dump the runbook says it must stay apart from.
+            redacted = _redacted_configuration(path.read_bytes())
+            target_file.write_bytes(redacted[0])
+            if redacted[1]:
+                entry["redacted"] = redacted[1]
             copied_file = BackupMember(
                 f"{component.name}/{path.name}",
                 _sha256_file(target_file),

@@ -271,3 +271,40 @@ def test_two_configuration_files_with_one_name_are_refused(tmp_path: Path) -> No
     result = recovery.write_backup(tmp_path / "backup", components)
     assert not result.ok
     assert any("already backed up as configuration/.env" in p for p in result.problems)
+
+
+def test_inline_secrets_never_reach_the_backup(tmp_path: Path) -> None:
+    """A .env may inline the encryption key; the backup must not carry it.
+
+    The runbook recommends backing up the deployment's .env, and a deployment
+    can put ``OPEN_NOTEBOOK_ENCRYPTION_KEY`` and passwords straight into it.
+    Copying it verbatim would put the key beside the database dump, which the
+    whole separate-key design exists to prevent.
+    """
+    paths = _layout(tmp_path)
+    env = paths["configuration"] / ".env"
+    env.write_text(
+        "APP_MODE=protected\n"
+        "OPEN_NOTEBOOK_ENCRYPTION_KEY=super-secret-key\n"
+        "SURREAL_PASS=hunter2\n"
+    )
+    result = recovery.write_backup(
+        tmp_path / "backup",
+        _components(paths),
+    )
+    assert result.ok
+    for path in (tmp_path / "backup").rglob("*"):
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        assert b"super-secret-key" not in data, path
+        assert b"hunter2" not in data, path
+    restored = (tmp_path / "backup" / "configuration" / ".env").read_text()
+    assert "OPEN_NOTEBOOK_ENCRYPTION_KEY=«redacted»" in restored
+    assert "APP_MODE=protected" in restored
+    entry = next(
+        item
+        for item in result.manifest["components"]
+        if item["name"] == "configuration"
+    )
+    assert entry["redacted"] == ["OPEN_NOTEBOOK_ENCRYPTION_KEY", "SURREAL_PASS"]

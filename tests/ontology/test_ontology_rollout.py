@@ -309,3 +309,24 @@ def test_a_blocked_stage_names_each_reason(tmp_path: Path) -> None:
         stage for stage in report["stages"] if stage["stage"] == "customer_internal"
     )
     assert "missing_entries" in customer["blocking"]
+
+
+def test_an_undeclared_held_file_blocks_the_stage(tmp_path: Path) -> None:
+    """A file in the stage's collection that the manifest omits is a gap there.
+
+    The corpus-level list is not what readiness reads, so the stage has to see
+    the omission itself.
+    """
+    root = _root(tmp_path)
+    report = rollout.rollout_report(
+        manifest=_manifest(root),
+        assertions_by_stage={"pilot": [_assertion()]},
+        root=root,
+        inventory=_inventory(root),  # type: ignore[arg-type]
+    )
+    pilot = next(stage for stage in report["stages"] if stage["stage"] == "pilot")
+    assert [entry["path"] for entry in pilot["inventory"]["held_not_in_manifest"]] == [
+        "pilot/undeclared.pdf"
+    ]
+    assert pilot["release_ready"] is False
+    assert "undeclared_held_files" in pilot["blocking"]

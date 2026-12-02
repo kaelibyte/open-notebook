@@ -508,6 +508,17 @@ def replay(
     }
     if problems:
         return report
+    # A replay is only a reproduction if it used the build the archive was made
+    # with, under the profile it recorded. A different verifier or profile can
+    # produce closures that agree today and would not have years ago, so a
+    # mismatch is a failed check rather than a detail of the report.
+    identity = _archive_identity_check(contents, settings)
+    if identity["status"] != PASSED:
+        report.checks = [identity]
+        report.certificate = verify_certificate(
+            contents, checker or find_checker(settings), tamper_probe=tamper_probe
+        )
+        return report
     if run_checks:
         try:
             report.checks = replay_checks(contents, settings or OntologySettings())
@@ -515,10 +526,126 @@ def replay(
             report.checks = [
                 {"check": "inputs", "status": UNSUPPORTED, "reason": str(exc)}
             ]
+        # A replay reproduces the review only if it reaches the same verdicts.
+        # Establishing that today's checks pass is not the same thing: a review
+        # that recorded a nonconforming SHACL result has to be reported as a
+        # disagreement, not silently replaced by a fresh pass.
+        agreement = compare_with_review(contents, report.checks)
+        if agreement is not None:
+            report.checks.insert(0, agreement)
     report.certificate = verify_certificate(
         contents, checker or find_checker(settings), tamper_probe=tamper_probe
     )
     return report
+
+
+def _archived_review(contents: archive_module.ArchiveContents) -> dict[str, Any] | None:
+    """The semantic review document the archive carries, if it carries one."""
+    raw = contents.members.get("review.json")
+    if not raw:
+        return None
+    try:
+        document = json.loads(raw)
+    except ValueError:
+        return None
+    return document if isinstance(document, dict) else None
+
+
+def compare_with_review(
+    contents: archive_module.ArchiveContents,
+    checks: Sequence[Mapping[str, Any]],
+) -> dict[str, Any] | None:
+    """Report where a replay disagrees with the archived review.
+
+    The archived review records a ``checks`` object keyed by required check
+    with a ``passed`` flag. A replayed check that passes while the review
+    recorded a failure — or the reverse — is a disagreement, and a disagreement
+    means the replay did not reproduce what was released.
+    """
+    document = _archived_review(contents)
+    if document is None:
+        return None
+    archived = document.get("checks")
+    if not isinstance(archived, dict):
+        return None
+    disagreements: list[str] = []
+    for check in checks:
+        name = str(check.get("check"))
+        if name not in archived:
+            continue
+        recorded = archived.get(name)
+        recorded_passed = (
+            bool(recorded.get("passed")) if isinstance(recorded, dict) else False
+        )
+        replayed_passed = check.get("status") == PASSED
+        if recorded_passed != replayed_passed:
+            disagreements.append(
+                f"{name}: the review recorded "
+                f"{'pass' if recorded_passed else 'fail'}, the replay "
+                f"{'passes' if replayed_passed else 'fails'}"
+            )
+    if disagreements:
+        return {
+            "check": "review_agreement",
+            "status": FAILED,
+            "reason": "; ".join(disagreements),
+            "archived_decision": (document.get("comparison") or {}).get("state"),
+        }
+    return {
+        "check": "review_agreement",
+        "status": PASSED,
+        "reason": None,
+        "archived_decision": (document.get("comparison") or {}).get("state"),
+    }
+
+
+def _archive_identity_check(
+    contents: archive_module.ArchiveContents,
+    settings: OntologySettings | None,
+) -> dict[str, Any]:
+    """Compare the effective verifier and profile with the archived ones."""
+    tool = contents.manifest.get("tool") or {}
+    recorded = tool.get("verifier") or {}
+    archived_profile = tool.get("profile")
+    if archived_profile != PROFILE:
+        return {
+            "check": "archive_identity",
+            "status": FAILED,
+            "reason": (
+                f"the archive was made under {archived_profile!r}; this replay "
+                f"reasons under {PROFILE!r}"
+            ),
+        }
+    try:
+        preflight = preflight_verifier(settings)
+    except ConfigurationError as exc:
+        return {
+            "check": "archive_identity",
+            "status": UNSUPPORTED,
+            "reason": str(exc),
+        }
+    if (
+        recorded.get("version") != preflight.version
+        or recorded.get("sha256") != preflight.sha256
+    ):
+        return {
+            "check": "archive_identity",
+            "status": FAILED,
+            "reason": (
+                "the verifier is not the build the archive was made with "
+                f"(archive {recorded.get('version')}/{recorded.get('sha256')}, "
+                f"running {preflight.version}/{preflight.sha256})"
+            ),
+            "installed": {"version": preflight.version, "sha256": preflight.sha256},
+            "archived": dict(recorded),
+        }
+    return {
+        "check": "archive_identity",
+        "status": PASSED,
+        "installed": {"version": preflight.version, "sha256": preflight.sha256},
+        "archived": dict(recorded),
+        "profile": PROFILE,
+    }
 
 
 def preflight_matches(contents: archive_module.ArchiveContents) -> dict[str, Any]:

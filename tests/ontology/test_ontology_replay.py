@@ -10,6 +10,7 @@ tampered certificate is rejected. A check that could not be made is reported
 from __future__ import annotations
 
 import hashlib
+import json
 import stat
 import sys
 from pathlib import Path
@@ -19,6 +20,7 @@ import pytest
 
 from open_notebook.ontology import archive, replay
 from open_notebook.ontology.config import OntologySettings
+from open_notebook.ontology.models import canonical_json, sha256_text
 
 STUBS = Path(__file__).parent
 
@@ -159,20 +161,20 @@ def test_a_modified_archive_stops_before_replaying(verified: dict[str, object]) 
     assert not report.ok
 
 
-def test_a_verifier_that_disagrees_is_reported_as_a_failure(
+def test_a_different_verifier_build_is_refused_before_replaying(
     verified: dict[str, object], tmp_path: Path
 ) -> None:
-    """A SHACL run that reports a violation is a failed check, not a pass."""
-    script = tmp_path / "failing-verifier"
-    source = (STUBS / "stub_verifier.py").read_text(encoding="utf-8")
-    source = source.replace(
-        'return {"conforms": True, "violation_count": 0, "verified": True}',
-        'return {"conforms": False, "violation_count": 1, "verified": True}',
+    """A replay made with another build is not a reproduction of this release."""
+    # A byte-identical copy would hash to the archived digest, so the build is
+    # changed on purpose: a different binary is a different verifier.
+    source = (
+        (STUBS / "stub_verifier.py")
+        .read_text(encoding="utf-8")
+        .replace('VERSION = "2.1.0"', 'VERSION = "2.1.0"  # local rebuild')
     )
-    lines = source.splitlines()
-    lines[0] = f"#!{sys.executable}"
-    script.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    altered = tmp_path / "stub_verifier_altered.py"
+    altered.write_text(source, encoding="utf-8")
+    script = _install_stub(altered, tmp_path / "other-verifier")
     digest = hashlib.sha256(script.read_bytes()).hexdigest()
     settings = OntologySettings(
         enabled=True,
@@ -186,11 +188,80 @@ def test_a_verifier_that_disagrees_is_reported_as_a_failure(
         settings,
         checker=verified["checker"],  # type: ignore[arg-type]
     )
+    checks = {check["check"]: check for check in report.checks}
+    assert "archive_identity" in checks
+    assert checks["archive_identity"]["status"] == replay.FAILED
+    assert not report.ok
+    assert not report.supported
+
+
+def test_a_reverted_check_fails_the_replay(
+    verified: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check that ran and did not hold is a failure, not a pass."""
+    real = replay.replay_checks
+
+    def failing_checks(contents, settings, **kwargs):  # type: ignore[no-untyped-def]
+        checks = real(contents, settings, **kwargs)
+        for check in checks:
+            if check["check"] == "shacl":
+                check["status"] = replay.FAILED
+                check["reason"] = "the candidate does not conform"
+        return checks
+
+    monkeypatch.setattr(replay, "replay_checks", failing_checks)
+    report = replay.replay(
+        verified["archive"],  # type: ignore[arg-type]
+        verified["settings"],  # type: ignore[arg-type]
+        checker=verified["checker"],  # type: ignore[arg-type]
+    )
     statuses = {check["check"]: check["status"] for check in report.checks}
     assert statuses["shacl"] == replay.FAILED
     assert statuses["plan"] == replay.PASSED
     assert not report.ok
     assert not report.supported
+
+
+def test_a_replay_that_disagrees_with_the_archived_review_fails(
+    verified: dict[str, object],
+) -> None:
+    """A review that recorded a failure must not be replaced by a fresh pass."""
+    directory = verified["archive"]
+    assert isinstance(directory, Path)
+    (directory / "reports").mkdir(parents=True, exist_ok=True)
+    (directory / "reports" / "review.json").write_text(
+        json.dumps({"checks": {"shacl": {"passed": False}, "plan": {"passed": True}}}),
+        encoding="utf-8",
+    )
+    # Re-seal the archive so integrity is not what fails here.
+    manifest = archive.read_manifest(directory)
+    data = (directory / "reports" / "review.json").read_bytes()
+    manifest["members"] = [
+        entry for entry in manifest["members"] if entry["name"] != "review.json"
+    ] + [
+        {
+            "group": archive.GROUP_REPORTS,
+            "name": "review.json",
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "size": len(data),
+        }
+    ]
+    manifest["archive_sha256"] = sha256_text(
+        canonical_json({k: v for k, v in manifest.items() if k != "archive_sha256"})
+    )
+    (directory / archive.MANIFEST_NAME).write_text(
+        json.dumps(manifest), encoding="utf-8"
+    )
+
+    report = replay.replay(
+        directory,
+        verified["settings"],  # type: ignore[arg-type]
+        checker=verified["checker"],  # type: ignore[arg-type]
+    )
+    checks = {check["check"]: check for check in report.checks}
+    assert checks["review_agreement"]["status"] == replay.FAILED
+    assert "shacl" in checks["review_agreement"]["reason"]
+    assert not report.ok
 
 
 def test_an_unconfigured_verifier_is_unsupported(
