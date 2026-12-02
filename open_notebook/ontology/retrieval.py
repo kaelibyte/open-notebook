@@ -409,10 +409,17 @@ class EvidenceRegistry:
                 "evidence of another notebook scope cannot join this registry"
             )
         for row in other.rows:
-            if row.evidence_id not in self._by_id:
+            current = self._by_id.get(row.evidence_id)
+            if current is None:
                 self.rows.append(row)
                 self._by_id[row.evidence_id] = row
                 self._citing.add(row.evidence_id)
+            elif _stronger(row, current):
+                # The later query may find the same evidence at a better tier
+                # (a claim that was only a hop is now an exact target).
+                position = self.rows.index(current)
+                self.rows[position] = row
+                self._by_id[row.evidence_id] = row
         for evidence_id, row in other._by_id.items():
             self._by_id.setdefault(evidence_id, row)
         for item in other.applicability:
@@ -1569,6 +1576,14 @@ def _resolution_names(resolution: Mapping[str, Any]) -> list[str]:
                 if isinstance(value, str) and value.strip():
                     names.append(value)
     return names
+
+
+def _stronger(row: EvidenceRow, current: EvidenceRow) -> bool:
+    """Whether ``row`` ranks above ``current`` for the same evidence."""
+    return (_TIER_BONUS.get(row.tier, 0.0), row.score) > (
+        _TIER_BONUS.get(current.tier, 0.0),
+        current.score,
+    )
 
 
 def _link_target(

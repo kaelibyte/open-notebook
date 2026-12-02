@@ -7,6 +7,7 @@ Ask routes report it, and a hallucinated citation never survives into the
 answer.
 """
 
+from dataclasses import replace
 from typing import Any, cast
 from unittest.mock import MagicMock
 
@@ -463,6 +464,11 @@ async def test_merged_strategy_evidence_honours_the_request_limit(
     bounded = await run(1)
     assert len(bounded.rows) == 1
     assert bounded.evidence_ids == ["ontology_evidence:aaa"]
+    # The same evidence found again at a better tier replaces the weaker row.
+    weak = _registry(replace(_row("aaa"), tier="graph", score=0.3, hops=1))
+    weak.merge(_registry(_row("aaa")))
+    assert weak.rows[0].tier == "keyword"
+
     # Without a limit the merge keeps everything both queries found: the
     # registry, not the reasoning step, is what this test measures.
     wide = _registry(_row("aaa"))
