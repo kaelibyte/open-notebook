@@ -467,8 +467,8 @@ def test_a_certificate_using_export_syntax_binds(tmp_path: Path) -> None:
         "\n".join(_prefix_header("candidate"))
         + "\n<urn:racn:a> a racn:ontology_assertion .\n"
     ).encode()
-    # Every term the export writes: the record, its type (as ``a`` and as the
-    # prefixed class), and a field predicate it emits for the record.
+    # The triple the export writes for this record: its type, expressed with
+    # the ``a`` keyword and a prefixed class name, which the binding expands.
     asserted = (
         b"<urn:racn:a>\t<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>\t"
         b"<urn:racn:ontology_assertion>\n"
@@ -494,3 +494,65 @@ def test_a_certificate_using_export_syntax_binds(tmp_path: Path) -> None:
     )
     binding = replay._certificate_binding(contents)
     assert binding["status"] == replay.PASSED, binding
+
+
+def test_a_certificate_with_a_swapped_triple_is_not_bound() -> None:
+    """The same vocabulary asserting a different statement is not this release.
+
+    A term-set comparison accepted ``b parent a`` for a candidate holding
+    ``a parent b``; the checker would then prove a consequence of a graph this
+    release does not contain.
+    """
+    candidate = b"<urn:alice> <urn:parent> <urn:bob> .\n"
+    known = replay._graph_triples(candidate)
+    good = b"<urn:alice>\t<urn:parent>\t<urn:bob>\n"
+    swapped = b"<urn:bob>\t<urn:parent>\t<urn:alice>\n"
+    assert replay._asserted_triples(good) <= known
+    assert not replay._asserted_triples(swapped) <= known
+
+
+def test_baseline_reasoning_uses_the_baseline_schema(tmp_path: Path) -> None:
+    """The baseline must not reason under the candidate's axioms.
+
+    Otherwise the candidate's TBox change appears in both closures and the
+    comparison hides exactly the change it exists to show.
+    """
+    recorded: list[list[str]] = []
+    real = replay.run_batch
+
+    def spy(commands, settings, **kwargs):  # type: ignore[no-untyped-def]
+        loads = [
+            str(command["args"][0])
+            for command in commands
+            if command["command"] == "load"
+        ]
+        recorded.append(loads)
+        return real(commands, settings, **kwargs)
+
+    contents = archive.ArchiveContents(
+        manifest={
+            "snapshot": {"id": "s"},
+            "tool": {"profile": "owl-rl"},
+            "members": [],
+        },
+        members={
+            "base.ttl": b"# b\n",
+            "candidate.ttl": b"# c\n",
+            "schema.ttl": b"# axioms\n",
+            "shapes.ttl": b"# shapes\n",
+            "active-schema.ttl": b"# baseline axioms\n",
+        },
+    )
+    import open_notebook.ontology.replay as replay_module
+
+    original = replay_module.run_batch
+    replay_module.run_batch = spy  # type: ignore[assignment]
+    try:
+        replay_module.replay_checks(
+            contents,
+            OntologySettings(enabled=True, verifier_path=str(tmp_path / "missing")),
+        )
+    finally:
+        replay_module.run_batch = original
+    assert ["base.ttl", "active-schema.ttl"] in recorded
+    assert ["candidate.ttl", "schema.ttl"] in recorded

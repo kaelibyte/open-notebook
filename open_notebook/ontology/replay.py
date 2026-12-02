@@ -190,6 +190,9 @@ def _stage_files(contents: archive_module.ArchiveContents) -> dict[str, bytes]:
                 f"the archive carries no {name}; it cannot be replayed offline"
             )
         files[name] = data
+    baseline_schema = contents.members.get(archive_module.BASELINE_SCHEMA_MEMBER)
+    if baseline_schema is not None:
+        files[archive_module.BASELINE_SCHEMA_MEMBER] = baseline_schema
     return files
 
 
@@ -293,9 +296,17 @@ def replay_checks(
     # the one the review compared. The archive carries the export's merged
     # ``schema.ttl`` (baseline and candidate axioms), which is the document the
     # stored export digests cover.
-    for name, source in (
-        ("base_reasoning", "base.ttl"),
-        ("candidate_reasoning", "candidate.ttl"),
+    # The baseline reasons under its own axioms, as the review does: the
+    # candidate's axioms would carry the candidate's TBox change into the
+    # baseline closure and hide it from the comparison.
+    baseline_schema = (
+        archive_module.BASELINE_SCHEMA_MEMBER
+        if archive_module.BASELINE_SCHEMA_MEMBER in files
+        else "schema.ttl"
+    )
+    for name, source, axioms in (
+        ("base_reasoning", "base.ttl", baseline_schema),
+        ("candidate_reasoning", "candidate.ttl", "schema.ttl"),
     ):
         checks.append(
             run(
@@ -305,7 +316,7 @@ def replay_checks(
                     # loaded in their own command before reasoning, which is
                     # how ``semantic_review.review_commands`` stages them.
                     {"command": "load", "args": [source]},
-                    {"command": "load", "args": ["schema.ttl"]},
+                    {"command": "load", "args": [axioms]},
                     {"command": "reason", "args": ["--profile", PROFILE]},
                 ],
                 _reasoning_verdict,
@@ -507,29 +518,97 @@ def _certificate_binding(contents: archive_module.ArchiveContents) -> dict[str, 
             "status": UNSUPPORTED,
             "reason": "the archive does not carry both a certificate and a candidate",
         }
-    asserted_iris = _iri_terms(asserted)
-    if not asserted_iris:
+    # The asserted table holds whole triples, one per line, with tab-separated
+    # subject/predicate/object. Comparing only the set of terms would accept a
+    # certificate that uses the same vocabulary to assert something else
+    # (``b parent a`` for ``a parent b``), and the checker would then prove a
+    # consequence of a graph this release does not contain.
+    asserted_triples = _asserted_triples(asserted)
+    if not asserted_triples:
         return {
             "status": UNSUPPORTED,
-            "reason": "the archived certificate asserts no IRI, so it cannot be bound",
+            "reason": "the archived certificate asserts no triple, so it cannot be bound",
         }
-    known = _iri_terms(candidate) | _iri_terms(schema)
-    unknown = sorted(asserted_iris - known)
-    if unknown:
+    known = _graph_triples(candidate) | _graph_triples(schema)
+    missing = sorted(triple for triple in asserted_triples if triple not in known)
+    if missing:
         return {
             "status": FAILED,
             "reason": (
-                "the archived certificate asserts terms this candidate does not "
-                f"contain ({', '.join(unknown[:5])}), so it proves nothing about "
-                "this release"
+                "the archived certificate asserts statements this candidate does "
+                f"not contain (for example {' '.join(missing[0])}), so it proves "
+                "nothing about this release"
             ),
-            "unbound": unknown[:20],
+            "unbound": [" ".join(triple) for triple in missing[:20]],
         }
     return {
         "status": PASSED,
         "reason": None,
-        "asserted_terms": len(asserted_iris),
+        "asserted_triples": len(asserted_triples),
     }
+
+
+def _asserted_triples(data: bytes) -> set[tuple[str, str, str]]:
+    """The triples in an asserted table, one tab-separated triple per line."""
+    triples: set[tuple[str, str, str]] = set()
+    text = data.decode("utf-8", errors="replace")
+    for line in text.splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        parts = [part.strip() for part in line.split("\t")]
+        if len(parts) == 3 and all(parts):
+            triples.add((parts[0], parts[1], parts[2]))
+    return triples
+
+
+_IRI = r"<[^<>\s]+>"
+_LITERAL = r'"[^"\\]*(?:\\.[^"\\]*)*"(?:@[A-Za-z-]+|\^\^<[^<>\s]+>)?'
+_TERM = rf"(?:{_IRI}|{_LITERAL}|(?:[A-Za-z][\w.-]*:[\w.-]+)|a)"
+_TRIPLE = re.compile(rf"^\s*({_TERM})\s+({_TERM})\s+({_TERM})\s*\.\s*$")
+
+
+def _graph_triples(data: bytes) -> set[tuple[str, str, str]]:
+    """The triples a Turtle document asserts, with prefixes and ``a`` expanded.
+
+    A real export writes ``@prefix`` declarations and the ``a`` keyword, while
+    the asserted table names full IRIs, so both sides are normalised before
+    they are compared. Only whole-line ``subject predicate object .``
+    statements are read; a document this reader cannot fully understand yields
+    no triples and the caller reports the binding as unbound rather than
+    guessing.
+    """
+    text = data.decode("utf-8", errors="replace")
+    prefixes = dict(_PREFIX_DECLARATION.findall(text))
+    triples: set[tuple[str, str, str]] = set()
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith(("#", "@", "PREFIX", "BASE")):
+            continue
+        match = _TRIPLE.match(line)
+        if not match:
+            continue
+        subject, predicate, obj = match.groups()
+        triples.add(
+            (
+                _expand_term(subject, prefixes),
+                _expand_term(predicate, prefixes),
+                _expand_term(obj, prefixes),
+            )
+        )
+    return triples
+
+
+def _expand_term(term: str, prefixes: Mapping[str, str]) -> str:
+    """A Turtle term in the full-IRI form the asserted table uses."""
+    value = term.strip()
+    if value == "a":
+        return f"<{_TURTLE_KEYWORDS['a']}>"
+    if value.startswith("<") or value.startswith('"'):
+        return value
+    name, _sep, local = value.partition(":")
+    namespace = prefixes.get(name)
+    if namespace is None:
+        return value
+    return f"<{namespace}{local}>"
 
 
 def _mutate(derivations: bytes) -> bytes:

@@ -58,6 +58,12 @@ EXPORT_MEMBERS: tuple[str, ...] = (
     "shapes.ttl",
 )
 
+#: The baseline's own axioms, when the archive carries them. The merged
+#: ``schema.ttl`` cannot serve baseline reasoning: reasoning the baseline under
+#: the candidate's axioms would report the candidate's TBox change in both
+#: closures. This member is optional because an older archive may predate it.
+BASELINE_SCHEMA_MEMBER = "active-schema.ttl"
+
 #: The certificate members a reasoning run may contribute.
 CERTIFICATE_MEMBERS: tuple[str, ...] = (
     "cert/asserted.tsv",
