@@ -79,6 +79,7 @@ _TIER_BONUS = {
     "edition": 2.0,
     "exact_clause": 2.0,
     "keyword": 1.0,
+    "graph": 0.5,
     "vector": 0.0,
 }
 
@@ -105,6 +106,12 @@ _CLAUSE = re.compile(
     r"(?P<clause>\d+(?:\.\d+){0,5})\b",
     re.IGNORECASE,
 )
+#: A record key or a canonical ``urn:racn:`` IRI, read as one token.
+_RECORD_REF = re.compile(
+    r"\burn:racn:[A-Za-z0-9_.:-]+(?:/[A-Za-z0-9_.:-]+)?"
+    r"|\b(?:ontology_edition|ontology_spec_family):[A-Za-z0-9_-]+"
+)
+
 #: A dotted number followed by an engineering unit is a measurement, never a
 #: clause number.
 _UNITS = (
@@ -113,6 +120,12 @@ _UNITS = (
     r"\u00b0c|degc|c|\u00b0f|degf|f|k|kv|mv|v|ma|a|kw|mw|w|khz|mhz|hz|"
     r"%|ml|l|liters?|litres?|rpm|ph|ohm|db|dn|ppm|ppb|parts"
 )
+#: A record key or a canonical ``urn:racn:`` IRI, read as one token.
+_RECORD_REF = re.compile(
+    r"\burn:racn:[A-Za-z0-9_.:-]+(?:/[A-Za-z0-9_.:-]+)?"
+    r"|\b(?:ontology_edition|ontology_spec_family):[A-Za-z0-9_-]+"
+)
+
 #: A dotted number followed by an engineering unit is a measurement, never a
 #: clause number.
 _MEASUREMENT_UNIT = re.compile(
@@ -219,12 +232,13 @@ def parse_condition(query: str) -> Condition:
         )
         if designation not in editions:
             editions.append(designation)
-    for token in _WORD.findall(text):
-        if token.startswith(("ontology_edition:", "ontology_spec_family:")) or (
-            token.startswith("urn:racn:")
-        ):
-            if token not in editions:
-                editions.append(token)
+    # Record keys and canonical IRIs are read whole, before any word
+    # splitting: "ontology_edition:abc" and "urn:racn:ontology_edition/abc"
+    # name one record, not a word, a colon and a path.
+    for match in _RECORD_REF.finditer(text):
+        token = match.group(0)
+        if token not in editions:
+            editions.append(token)
     clauses: list[str] = []
     for match in _CLAUSE.finditer(text):
         clause = match.group("clause")
@@ -378,11 +392,13 @@ class EvidenceRegistry:
             self._by_id[row.evidence_id] = row
             self._citing.add(row.evidence_id)
 
-    def merge(self, other: "EvidenceRegistry") -> None:
+    def merge(self, other: "EvidenceRegistry", limit: int | None = None) -> None:
         """Add another query's evidence, keeping the reference and citation order.
 
         Only evidence of the same corpus, the same pinned snapshot and the same
-        notebook scope is merged; anything else is a different answer.
+        notebook scope is merged; anything else is a different answer. With
+        ``limit`` the merged set is ranked and cut to it, so several queries
+        cannot grow one request's evidence past its own bound.
         """
         if (other.corpus_id, other.snapshot_id) != (self.corpus_id, self.snapshot_id):
             raise InvalidInputError(
@@ -402,6 +418,19 @@ class EvidenceRegistry:
         for item in other.applicability:
             if item not in self.applicability:
                 self.applicability.append(item)
+        if limit is not None and len(self.rows) > limit:
+            ranked = _Ranker(len(self.rows))
+            for row in self.rows:
+                ranked.add(row)
+            kept = ranked.rows(limit)
+            kept_ids = {row.evidence_id for row in kept}
+            self.rows = kept
+            self._citing &= kept_ids
+            self.applicability = [
+                item
+                for item in self.applicability
+                if item["assertion_id"] in {row.assertion for row in kept}
+            ]
 
     def recorded_ids(self) -> list[str]:
         """The IDs a recorded run names: the returned rows and the hops it read."""
@@ -511,21 +540,32 @@ class SnapshotView:
         default_factory=dict, repr=False
     )
 
-    def table(self, name: str) -> list[dict[str, Any]]:
-        if self.items is None:
+    def _index(self, name: str) -> None:
+        items = self.items
+        if items is None:
             raise InvalidInputError("this view holds no snapshot records")
         if name not in self._by_table:
             self._by_table[name] = {
                 str(row.get("key") or row.get("id")): row
-                for row in self.items.get(name, [])
+                for row in items.get(name, [])
                 if row.get("key") or row.get("id")
             }
+
+    def table(self, name: str) -> list[dict[str, Any]]:
+        if self.items is None:
+            raise InvalidInputError("this view holds no snapshot records")
+        self._index(name)
         return list(self._by_table[name].values())
 
     def record(self, name: str, identifier: str | None) -> dict[str, Any] | None:
         if not identifier:
             return None
-        self.table(name)
+        if self.items is None:
+            raise InvalidInputError("this view holds no snapshot records")
+        if name not in self._by_table:
+            # Index once, then look the identifier up directly: building the
+            # whole table per lookup is quadratic for a large snapshot.
+            self._index(name)
         return self._by_table[name].get(str(identifier))
 
     def binding_for(self, source: str) -> dict[str, Any] | None:
@@ -1218,7 +1258,7 @@ async def retrieve_evidence(scope: RetrievalScope, query: str) -> EvidenceRegist
     seeds = [
         item.row
         for item in ranker.ordered()
-        if item.tier in ("keyword", "edition", "exact_clause")
+        if item.tier in ("keyword", "edition", "exact_clause", "graph")
     ]
     graph_rows = _expand_graph(view, seeds, evidence_all)
     diagnostics["counts"]["graph"] = len(graph_rows)
@@ -1645,10 +1685,12 @@ def _expand_graph(
                 for evidence in _evidence_for_claim(view, neighbour, evidence_all)[
                     :MAX_EVIDENCE_PER_CLAIM
                 ]:
+                    # Its own tier: a fixed neighbour score must never
+                    # outrank a passage that matched the question's words.
                     row = _row_from(
                         view,
                         evidence,
-                        tier="keyword",
+                        tier="graph",
                         score=_GRAPH_WEIGHT - age * 0.01,
                         hops=age,
                     )

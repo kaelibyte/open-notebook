@@ -377,9 +377,11 @@ def test_the_graph_hop_adds_a_neighbour_inside_the_scope(corpus):
     assert neighbour is not None
     assert neighbour.hops >= 1
     # The reference order is the matched claim first and the hop after it; the
-    # hop is citable because this request read it.
-    assert neighbour.tier == "keyword"
-    assert neighbour.score < registry.rows[0].score
+    # hop has its own tier, below keyword, and is citable because this
+    # request read it.
+    assert neighbour.tier == "graph"
+    assert retrieval._TIER_BONUS[neighbour.tier] < retrieval._TIER_BONUS["keyword"]
+    assert registry.rows[0].tier == "keyword"
     assert registry.evidence_ids[-1] == neighbour.evidence_id
     assert neighbour.evidence_id in registry.citation_ids()
 
@@ -861,3 +863,59 @@ def test_a_hop_skips_a_claim_the_walk_already_holds(corpus):
         if retrieval._edition_of(view, str(row.get("key"))) == "ISO 1402:2015"
     }
     assert retrieval._link_target(view, link, all_claims) == ""
+
+
+def test_a_record_key_or_iri_resolves_the_held_edition(corpus):
+    view = dbsupport.run(retrieval._view(_scope(corpus)))
+    edition = next(
+        str(row.get("key"))
+        for row in view.table("ontology_edition")
+        if "2015" in str(row.get("label"))
+    )
+    for designation in (edition, retrieval._edition_iri(edition)):
+        registry = dbsupport.run(
+            retrieval.retrieve_evidence(
+                _scope(corpus), f"what does {designation} require?"
+            )
+        )
+        target = registry.diagnostics["target"]
+        assert target["kind"] == "edition"
+        assert target["status"] == "held", designation
+        # The record named by key or IRI resolves to that edition's own
+        # requirements, read under it (a later keyword or hop row may cite
+        # another edition the corpus links to).
+        assert registry.rows[0].tier == "edition"
+        assert registry.rows[0].edition == "ISO 1402:2015"
+        assert corpus.evidence_id("pressure") in registry.evidence_ids
+
+
+def test_graph_evidence_ranks_below_a_keyword_match(corpus):
+    # Graph neighbours have their own tier, below keyword, whatever their
+    # fixed score: a passage that matched the question's words comes first.
+    view = dbsupport.run(retrieval._view(_scope(corpus)))
+    seed = corpus.requirements["pressure"]["assertion"]["assertion_key"]
+    registry = dbsupport.run(
+        retrieval.retrieve_evidence(_scope(corpus, limit=1), "hose pressure rating")
+    )
+    assert seed
+    assert registry.rows[0].tier != "graph"
+    keyword = [
+        row
+        for row in retrieval._expand_graph(view, [], view.table("ontology_evidence"))
+    ]
+    assert keyword == []
+    bonus = retrieval._TIER_BONUS
+    assert bonus["keyword"] > bonus["graph"] > bonus["vector"]
+
+
+def test_record_lookup_does_not_materialise_the_table(corpus):
+    view = dbsupport.run(retrieval._view(_scope(corpus)))
+    assertion = corpus.assertion_keys["pressure"]
+    indexed = view._by_table
+    first = view.record("ontology_assertion", assertion)
+    assert first is not None
+    assert "ontology_assertion" in indexed
+    table = view.table("ontology_assertion")
+    # The index is built once and reused by both lookups.
+    assert indexed["ontology_assertion"][assertion] is first
+    assert any(row is first for row in table)

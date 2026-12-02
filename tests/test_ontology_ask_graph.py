@@ -414,3 +414,60 @@ def test_a_measured_decimal_is_not_a_clause_reference():
     assert parse("is 4.2 °C within the limit?").clauses == ()
     assert parse("what does 4.3.2 require?").clauses == ("4.3.2",)
     assert parse("clause 4.2").clauses == ("4.2",)
+
+
+def test_a_record_key_or_iri_is_read_whole():
+    parse = ask_ontology.retrieval.parse_condition
+    key = "ontology_edition:abc123"
+    iri = "urn:racn:ontology_edition/abc123"
+    assert parse(f"what does {key} require?").editions == (key,)
+    assert parse(f"what does {iri} require?").editions == (iri,)
+    # An ordinary designation is still read as before.
+    assert parse("what does ISO 1402:2019 require?").editions == ("ISO 1402:2019",)
+
+
+@pytest.mark.asyncio
+async def test_merged_strategy_evidence_honours_the_request_limit(
+    monkeypatch, ontology_on
+):
+    from open_notebook.graphs.ask import Search, Strategy
+
+    first = _registry(_row("aaa"))
+    second = _registry(_row("bbb"))
+
+    async def retrieve_evidence(scope: Any, query: str) -> EvidenceRegistry:
+        return first if query == "q" else second
+
+    monkeypatch.setattr(ask_ontology.retrieval, "retrieve_evidence", retrieve_evidence)
+    # The answer model is not what this test is about; no evidence, no prose.
+    monkeypatch.setattr(
+        ask_ontology, "provision_langchain_model", _async_return(_model("partial"))
+    )
+    state = {
+        "question": "q",
+        "strategy": Strategy(
+            reasoning="r", searches=[Search(term="ISO 1402:2019", instructions="x")]
+        ),
+        "notebook_ids": ["notebook:one"],
+        "corpus_id": "ontology_corpus:tests",
+        "limit": 1,
+    }
+
+    async def run(limit: Any) -> EvidenceRegistry:
+        result = await ask_ontology.retrieve(
+            cast(ThreadState, {**state, "limit": limit}), {"configurable": {}}
+        )
+        return result["ontology_registry"]
+
+    # Two queries, two distinct evidence rows, one requested row.
+    bounded = await run(1)
+    assert len(bounded.rows) == 1
+    assert bounded.evidence_ids == ["ontology_evidence:aaa"]
+    # Without a limit the merge keeps everything both queries found: the
+    # registry, not the reasoning step, is what this test measures.
+    wide = _registry(_row("aaa"))
+    wide.merge(_registry(_row("bbb")))
+    assert len(wide.rows) == 2
+    narrow = _registry(_row("aaa"))
+    narrow.merge(_registry(_row("bbb")), limit=1)
+    assert narrow.evidence_ids == ["ontology_evidence:aaa"]

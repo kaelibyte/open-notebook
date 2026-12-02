@@ -164,7 +164,7 @@ async def retrieve(state: ThreadState, config: RunnableConfig) -> dict[str, Any]
         else:
             # A strategy term may find what the question's words did not, so
             # every query's evidence is kept, under the first query's snapshot.
-            registry.merge(found)
+            registry.merge(found, limit=values.get("limit") or None)
     if registry is None:
         raise InvalidInputError("ontology retrieval needs a question to search for")
     if not registry.rows:
