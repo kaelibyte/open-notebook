@@ -93,7 +93,9 @@ are not release regressions become backlog issues instead of scope creep.
 
 1. Confirm `main` is green and the confidence process above has run.
 2. Open the **cut PR**: bump `pyproject.toml`, date the `[Unreleased]` section
-   as `[<version>] - <date>`.
+   as `[<version>] - <date>`, and update `version.json` to the same version with
+   today's `released_at`. The two must match or CI fails
+   (`tests/test_version_manifest.py`).
 3. After merge: `make tag`.
 4. Build and push version images **via CI** (it holds the registry
    credentials): trigger the *Build and Release* workflow with
@@ -112,7 +114,14 @@ are not release regressions become backlog issues instead of scope creep.
    flows in the browser.
 6. Publish the GitHub release. A non-prerelease publication triggers the
    workflow again and pushes the `v1-latest` tags automatically.
-7. Verify the `v1-latest` manifests on GHCR (both arches, both variants) and on
+7. **Publish the version manifest.** The update check reads `version.json` from
+   the public [kaelibyte/open-notebook-version](https://github.com/kaelibyte/open-notebook-version)
+   repository, because this one is private and cannot be read anonymously. Push
+   the same `version.json` from this repository there, through a PR, so a
+   deployed install starts offering the new release. This step has no credential
+   automation: if it is skipped, every install keeps reporting "update check
+   failed" — no update offered, but also no false release claim.
+8. Verify the `v1-latest` manifests on GHCR (both arches, both variants) and on
    Docker Hub when its secrets are configured, then mark shipped issues with
    `released`.
 

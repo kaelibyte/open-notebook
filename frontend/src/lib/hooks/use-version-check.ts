@@ -3,6 +3,10 @@ import { toast } from 'sonner'
 import { getConfig } from '@/lib/config'
 import { useTranslation } from '@/lib/hooks/use-translation'
 
+// The repository the app's version check tracks; it publishes the same releases
+// the update notification reports.
+const UPDATE_REPOSITORY_URL = 'https://github.com/kaelibyte/open-notebook'
+
 /**
  * Hook to check for version updates and display notification.
  * Should be called once per session in the dashboard layout.
@@ -32,7 +36,7 @@ export function useVersionCheck() {
           closeButton: true,
           action: {
             label: t('advanced.viewOnGithub'),
-            onClick: () => window.open('https://github.com/kaelibyte/open-notebook', '_blank', 'noopener,noreferrer'),
+            onClick: () => window.open(`${UPDATE_REPOSITORY_URL}/releases`, '_blank', 'noopener,noreferrer'),
           },
           onDismiss: () => sessionStorage.setItem(dismissKey, 'true'),
         })

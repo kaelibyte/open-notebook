@@ -1,6 +1,6 @@
 import asyncio
+import os
 import time
-import tomllib
 from pathlib import Path
 from typing import Optional
 
@@ -9,11 +9,24 @@ from loguru import logger
 
 from open_notebook.database.repository import repo_query
 from open_notebook.utils.version_utils import (
+    UPDATE_REPOSITORY_URL,
+    UPDATE_VERSION_MANIFEST_URL,
     compare_versions,
-    get_version_from_github_async,
+    get_local_version,
+    get_published_version_async,
 )
 
 router = APIRouter()
+
+# Where this build publishes the version it released. The fork's repository is
+# private, so the version is mirrored to the public repository below; set the
+# URL to track a different install.
+UPDATE_VERSION_URL_ENV = "OPEN_NOTEBOOK_UPDATE_VERSION_URL"
+DEFAULT_UPDATE_VERSION_URL = UPDATE_VERSION_MANIFEST_URL
+
+# Optional token for the version check. Not needed for the default manifest;
+# set it only when the version URL points at a location that requires one.
+UPDATE_VERSION_TOKEN_ENV = "OPEN_NOTEBOOK_UPDATE_VERSION_TOKEN"
 
 # In-memory cache for version check results
 _version_cache: dict = {
@@ -29,14 +42,20 @@ VERSION_CACHE_TTL = 24 * 60 * 60
 
 def get_version() -> str:
     """Read version from pyproject.toml"""
-    try:
-        pyproject_path = Path(__file__).parent.parent.parent / "pyproject.toml"
-        with open(pyproject_path, "rb") as f:
-            pyproject = tomllib.load(f)
-            return pyproject.get("project", {}).get("version", "unknown")
-    except Exception as e:
-        logger.warning(f"Could not read version from pyproject.toml: {e}")
-        return "unknown"
+    return get_local_version(Path(__file__).parent.parent.parent / "pyproject.toml")
+
+
+def get_update_version_url() -> str:
+    """Return the URL of the published version data the update check reads."""
+    return os.environ.get(UPDATE_VERSION_URL_ENV) or DEFAULT_UPDATE_VERSION_URL
+
+
+def _get_update_version_headers() -> Optional[dict]:
+    """Return request headers for the version check, if a token is configured."""
+    token = os.environ.get(UPDATE_VERSION_TOKEN_ENV)
+    if not token:
+        return None
+    return {"Authorization": f"Bearer {token}"}
 
 
 async def get_latest_version_cached(current_version: str) -> tuple[Optional[str], bool]:
@@ -64,14 +83,15 @@ async def get_latest_version_cached(current_version: str) -> tuple[Optional[str]
     try:
         logger.info("Checking for latest version from GitHub...")
 
-        # Fetch latest version from GitHub with 10-second timeout
-        latest_version = await get_version_from_github_async(
-            # Reads pyproject.toml over raw.githubusercontent.com, which is only
-            # reachable for public repositories. This fork is private, so the
-            # check keeps querying the public upstream; it reports the upstream
-            # release, which is what it did before.
-            "https://github.com/lfnovo/open-notebook",
-            "main",
+        # Fetch the version this build published with a 10-second timeout
+        latest_version = await get_published_version_async(
+            get_update_version_url(),
+            headers=_get_update_version_headers(),
+        )
+
+        logger.info(
+            f"Latest version from {UPDATE_REPOSITORY_URL}: {latest_version}, "
+            f"Current version: {current_version}"
         )
 
         logger.info(
