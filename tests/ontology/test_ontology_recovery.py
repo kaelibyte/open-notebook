@@ -450,3 +450,16 @@ def test_an_unreadable_directory_makes_the_backup_incomplete(tmp_path: Path) -> 
     )
     assert entry["unreadable"]
     assert stat_module.S_ISDIR(locked.stat().st_mode)
+
+
+def test_verification_rejects_a_backup_that_recorded_an_omission(
+    tmp_path: Path,
+) -> None:
+    """A backup creation knows what it left out; verification must agree."""
+    paths = _layout(tmp_path)
+    (paths["import_root"] / "linked.pdf").symlink_to(paths["import_root"] / "a-real.pdf")
+    (paths["import_root"] / "a-real.pdf").write_text("%PDF-1.4 real")
+    result = recovery.write_backup(tmp_path / "backup", _components(paths))
+    assert not result.ok
+    problems = recovery.verify_backup(tmp_path / "backup")
+    assert any("skipped symlink" in problem for problem in problems)

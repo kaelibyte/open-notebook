@@ -562,6 +562,13 @@ def verify_backup(directory: Path) -> list[str]:
                 problems.append(f"required reference is missing: {name}")
         elif entry.get("present") and name not in recorded:
             problems.append(f"component has no members in the backup: {name}")
+        # Creation already knows what it left out. Verification must not
+        # pass a backup that records an omission just because the members it
+        # did copy are intact.
+        for omitted in entry.get("unreadable") or []:
+            problems.append(f"{name}: recorded an unreadable path ({omitted})")
+        for omitted in entry.get("skipped_symlinks") or []:
+            problems.append(f"{name}: recorded a skipped symlink ({omitted})")
     return problems
 
 
