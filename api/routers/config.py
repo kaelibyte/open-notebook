@@ -1,7 +1,6 @@
 import asyncio
 import os
 import time
-import tomllib
 from pathlib import Path
 from typing import Optional
 
@@ -10,21 +9,22 @@ from loguru import logger
 
 from open_notebook.database.repository import repo_query
 from open_notebook.utils.version_utils import (
-    UPDATE_RELEASE_ASSET_URL,
     UPDATE_REPOSITORY_URL,
+    UPDATE_VERSION_MANIFEST_URL,
     compare_versions,
+    get_local_version,
     get_published_version_async,
 )
 
 router = APIRouter()
 
-# Where this build publishes the version it released. The repository is private,
-# so the check reads the version.json attached to the latest release, which is
-# reachable without repository access; set the URL to track a different install.
+# Where this build publishes the version it released. The fork's repository is
+# private, so the version is mirrored to the public repository below; set the
+# URL to track a different install.
 UPDATE_VERSION_URL_ENV = "OPEN_NOTEBOOK_UPDATE_VERSION_URL"
-DEFAULT_UPDATE_VERSION_URL = UPDATE_RELEASE_ASSET_URL
+DEFAULT_UPDATE_VERSION_URL = UPDATE_VERSION_MANIFEST_URL
 
-# Optional token for the version check. Not needed for the default release asset;
+# Optional token for the version check. Not needed for the default manifest;
 # set it only when the version URL points at a location that requires one.
 UPDATE_VERSION_TOKEN_ENV = "OPEN_NOTEBOOK_UPDATE_VERSION_TOKEN"
 
@@ -42,14 +42,7 @@ VERSION_CACHE_TTL = 24 * 60 * 60
 
 def get_version() -> str:
     """Read version from pyproject.toml"""
-    try:
-        pyproject_path = Path(__file__).parent.parent.parent / "pyproject.toml"
-        with open(pyproject_path, "rb") as f:
-            pyproject = tomllib.load(f)
-            return pyproject.get("project", {}).get("version", "unknown")
-    except Exception as e:
-        logger.warning(f"Could not read version from pyproject.toml: {e}")
-        return "unknown"
+    return get_local_version(Path(__file__).parent.parent.parent / "pyproject.toml")
 
 
 def get_update_version_url() -> str:

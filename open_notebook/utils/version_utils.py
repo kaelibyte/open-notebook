@@ -3,7 +3,9 @@ Version utilities for Open Notebook.
 Handles version comparison, GitHub version fetching, and package version management.
 """
 
+import tomllib
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse
 
@@ -16,12 +18,34 @@ from packaging.version import parse as parse_version
 # never published.
 UPDATE_REPOSITORY_URL = "https://github.com/kaelibyte/open-notebook"
 
-# A release asset is readable without repository access, even when the
-# repository is private: the browser download URL redirects to storage that
-# needs no credentials.
-UPDATE_RELEASE_ASSET_URL = (
-    UPDATE_REPOSITORY_URL + "/releases/latest/download/version.json"
+# The private repository cannot be read anonymously, so the released version is
+# mirrored to this public repository's version.json. It is written when a
+# release updates pyproject.toml, and tests/test_version_manifest.py fails while
+# the two disagree.
+UPDATE_VERSION_MANIFEST_URL = (
+    "https://raw.githubusercontent.com/kaelibyte/"
+    "open-notebook-version/main/version.json"
 )
+
+
+def get_local_version(pyproject_path: Path) -> str:
+    """
+    Read the version this build ships from its own ``pyproject.toml``.
+
+    Args:
+        pyproject_path (Path): Path to the ``pyproject.toml`` to read
+
+    Returns:
+        str: The version string, or "unknown" when it cannot be read
+    """
+    try:
+        with open(pyproject_path, "rb") as f:
+            pyproject = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError):
+        return "unknown"
+
+    version_str = pyproject.get("project", {}).get("version")
+    return version_str if isinstance(version_str, str) else "unknown"
 
 
 def parse_released_version(publishing_data: dict) -> str:
