@@ -185,7 +185,17 @@ def _walk_tree_reporting(
     """
     files: list[tuple[str, Path]] = []
     skipped: list[str] = []
-    for current, directories, names in os.walk(root, followlinks=False):
+    unreadable: list[str] = []
+
+    def _on_error(error: OSError) -> None:
+        # ``os.walk`` skips a directory it cannot read without saying so, which
+        # would leave part of the collection out of the backup silently. A
+        # volume holding directories owned by another container user hits this.
+        unreadable.append(str(getattr(error, "filename", "") or error))
+
+    for current, directories, names in os.walk(
+        root, followlinks=False, onerror=_on_error
+    ):
         directories.sort()
         for name in sorted(names):
             path = Path(current) / name
@@ -207,6 +217,7 @@ def _walk_tree_reporting(
             if not stat.S_ISREG(info.st_mode):
                 continue
             files.append((path.relative_to(root).as_posix(), path))
+    skipped.extend(f"unreadable:{entry}" for entry in unreadable)
     return files, skipped
 
 
@@ -411,12 +422,21 @@ def write_backup(
                 for item in copied
             )
             entry["members"] = len(copied)
-            if skipped:
-                entry["skipped_symlinks"] = sorted(skipped)
+            unreadable = [name for name in skipped if name.startswith("unreadable:")]
+            linked = [name for name in skipped if not name.startswith("unreadable:")]
+            if linked:
+                entry["skipped_symlinks"] = sorted(linked)
                 problems.append(
-                    f"{component.name}: {len(skipped)} symbolic link(s) were not "
-                    f"backed up ({', '.join(sorted(skipped)[:5])}); copy their "
+                    f"{component.name}: {len(linked)} symbolic link(s) were not "
+                    f"backed up ({', '.join(sorted(linked)[:5])}); copy their "
                     "targets into the collection and re-run"
+                )
+            if unreadable:
+                entry["unreadable"] = sorted(unreadable)
+                problems.append(
+                    f"{component.name}: {len(unreadable)} path(s) could not be "
+                    f"read ({', '.join(sorted(unreadable)[:5])}); the backup is "
+                    "incomplete"
                 )
         elif component.kind == KIND_FILE:
             target.mkdir(parents=True, exist_ok=True)

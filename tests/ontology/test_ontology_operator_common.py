@@ -59,3 +59,13 @@ def test_the_guard_allows_explicit_live_consent() -> None:
         )
         == []
     )
+
+
+def test_a_quoted_dump_command_keeps_its_arguments() -> None:
+    """A quoted path is one argument, not several fragments."""
+    command = operator_common.surreal_dump_command(
+        command='python "dump writer.py" --out {output}',
+        namespace="n",
+        database="d",
+    )
+    assert command[:3] == ["python", "dump writer.py", "--out"]

@@ -417,3 +417,36 @@ def test_the_migration_drill_reapplies_only_the_step_it_removed() -> None:
     assert "run_one_up()" in source
     assert "run_migration_up()" not in source
     assert asyncio.iscoroutinefunction(recovery.migration_round_trip)
+
+
+def test_an_unreadable_directory_makes_the_backup_incomplete(tmp_path: Path) -> None:
+    """``os.walk`` skips a directory it cannot read; the backup must say so.
+
+    A data volume can hold directories owned by another container user, and a
+    backup that silently omitted one would verify clean while missing part of
+    the collection.
+    """
+    import os
+    import stat as stat_module
+
+    if os.geteuid() == 0:
+        import pytest
+
+        pytest.skip("root can read any directory")
+
+    paths = _layout(tmp_path)
+    locked = paths["import_root"] / "locked"
+    locked.mkdir()
+    (locked / "hidden.pdf").write_text("%PDF-1.4 hidden")
+    locked.chmod(0o000)
+    try:
+        result = recovery.write_backup(tmp_path / "backup", _components(paths))
+    finally:
+        locked.chmod(0o755)
+    assert not result.ok
+    assert any("could not be read" in problem for problem in result.problems)
+    entry = next(
+        item for item in result.manifest["components"] if item["name"] == "import_root"
+    )
+    assert entry["unreadable"]
+    assert stat_module.S_ISDIR(locked.stat().st_mode)

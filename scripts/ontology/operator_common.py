@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -53,7 +54,9 @@ def surreal_dump_command(
     documented Compose service.
     """
     if command:
-        return list(command.split())
+        # Shell-style tokenisation, so a quoted argument stays one argument;
+        # the command is still executed without a shell.
+        return shlex.split(command)
     return [
         "docker",
         "compose",
