@@ -123,25 +123,45 @@ class BackupResult:
 
 def _walk_tree(root: Path) -> Iterable[tuple[str, Path]]:
     """Every regular file under ``root``, as (relative POSIX path, path)."""
-    for current, directories, files in os.walk(root, followlinks=False):
+    return _walk_tree_reporting(root)[0]
+
+
+def _walk_tree_reporting(
+    root: Path,
+) -> tuple[list[tuple[str, Path]], list[str]]:
+    """The regular files under ``root``, and the links the walk refused.
+
+    A manifest may name a symlink whose target stays inside the import root,
+    and ``manifest.resolve_inside`` accepts it. The walker does not copy links,
+    so returning them separately is what lets ``write_backup`` report the
+    component as incomplete instead of silently leaving the file out.
+    """
+    files: list[tuple[str, Path]] = []
+    skipped: list[str] = []
+    for current, directories, names in os.walk(root, followlinks=False):
         directories.sort()
-        for name in sorted(files):
+        for name in sorted(names):
             path = Path(current) / name
             info = path.lstat()
             if stat.S_ISLNK(info.st_mode):
                 # A symlink is copied as its target by the operator's tool of
                 # choice; here it is refused so a backup can never silently
-                # follow a link out of the collection.
+                # follow a link out of the collection. It is not omitted
+                # quietly: the caller reports it.
+                skipped.append(path.relative_to(root).as_posix())
                 continue
             if not stat.S_ISREG(info.st_mode):
                 continue
-            yield path.relative_to(root).as_posix(), path
+            files.append((path.relative_to(root).as_posix(), path))
+    return files, skipped
 
 
-def _copy_tree(source: Path, destination: Path) -> list[BackupMember]:
+def _copy_tree(source: Path, destination: Path) -> tuple[list[BackupMember], list[str]]:
     members: list[BackupMember] = []
+    skipped: list[str] = []
     destination.mkdir(parents=True, exist_ok=True)
-    for relative, path in _walk_tree(source):
+    walked, skipped = _walk_tree_reporting(source)
+    for relative, path in walked:
         target = destination / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, target)
@@ -156,7 +176,7 @@ def _copy_tree(source: Path, destination: Path) -> list[BackupMember]:
                 size=target.stat().st_size,
             )
         )
-    return members
+    return members, skipped
 
 
 def build_components(
@@ -248,6 +268,9 @@ def write_backup(
     problems: list[str] = []
     entries: list[dict[str, Any]] = []
     members: list[BackupMember] = []
+    # Which member names each component has already claimed, so a colliding
+    # basename is reported instead of silently overwriting a member.
+    copied_names: dict[str, set[str]] = {}
 
     for component in components:
         entry: dict[str, Any] = component.as_dict()
@@ -276,7 +299,7 @@ def write_backup(
                 entry["present"] = False
                 entries.append(entry)
                 continue
-            copied = _copy_tree(path, target)
+            copied, skipped = _copy_tree(path, target)
             members.extend(
                 BackupMember(
                     f"{component.name}/{item.relative}", item.sha256, item.size
@@ -284,6 +307,13 @@ def write_backup(
                 for item in copied
             )
             entry["members"] = len(copied)
+            if skipped:
+                entry["skipped_symlinks"] = sorted(skipped)
+                problems.append(
+                    f"{component.name}: {len(skipped)} symbolic link(s) were not "
+                    f"backed up ({', '.join(sorted(skipped)[:5])}); copy their "
+                    "targets into the collection and re-run"
+                )
         elif component.kind == KIND_FILE:
             target.mkdir(parents=True, exist_ok=True)
             if not path.is_file():
@@ -291,6 +321,18 @@ def write_backup(
                 entry["present"] = False
                 entries.append(entry)
                 continue
+            if path.name in copied_names.setdefault(component.name, set()):
+                # Two configuration files with the same basename would write the
+                # same member, and the second would silently replace the first.
+                problems.append(
+                    f"{component.name}: another file is already backed up as "
+                    f"{component.name}/{path.name}; give them distinct names or "
+                    "back them up separately"
+                )
+                entry["present"] = False
+                entries.append(entry)
+                continue
+            copied_names[component.name].add(path.name)
             target_file = target / path.name
             shutil.copyfile(path, target_file)
             copied_file = BackupMember(

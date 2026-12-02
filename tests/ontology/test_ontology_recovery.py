@@ -232,3 +232,42 @@ def test_a_backup_never_loses_the_executable_bit(tmp_path: Path) -> None:
     recovery.write_backup(tmp_path / "backup", _components(paths))
     restored = tmp_path / "backup" / "verifier_assets" / "open-ontologies"
     assert restored.stat().st_mode & stat.S_IXUSR
+
+
+def test_a_skipped_symlink_makes_the_backup_incomplete(tmp_path: Path) -> None:
+    """A link inside the collection is named, not quietly left out.
+
+    The manifest accepts a symlink whose target stays inside the import root,
+    so a backup that omitted it would restore without a file the corpus needs.
+    """
+    paths = _layout(tmp_path)
+    target = paths["import_root"] / "real.pdf"
+    target.write_text("%PDF-1.4 real")
+    (paths["import_root"] / "linked.pdf").symlink_to(target)
+    result = recovery.write_backup(tmp_path / "backup", _components(paths))
+    assert not result.ok
+    assert any("symbolic link" in problem for problem in result.problems)
+    entry = next(
+        item for item in result.manifest["components"] if item["name"] == "import_root"
+    )
+    assert entry["skipped_symlinks"] == ["linked.pdf"]
+
+
+def test_two_configuration_files_with_one_name_are_refused(tmp_path: Path) -> None:
+    """Both would write ``configuration/.env``; the second must not win silently."""
+    paths = _layout(tmp_path, with_database=True)
+    api = tmp_path / "api-env" / ".env"
+    worker = tmp_path / "worker-env" / ".env"
+    api.parent.mkdir()
+    worker.parent.mkdir()
+    api.write_text("SERVICE=api\n")
+    worker.write_text("SERVICE=worker\n")
+    components = recovery.build_components(
+        import_root=paths["import_root"],
+        data_volume=paths["data_volume"],
+        configuration=[api, worker],
+        verifier_assets=paths["verifier_assets"],
+    )
+    result = recovery.write_backup(tmp_path / "backup", components)
+    assert not result.ok
+    assert any("already backed up as configuration/.env" in p for p in result.problems)

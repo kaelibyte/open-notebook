@@ -78,9 +78,23 @@ def create(args: argparse.Namespace) -> int:
             namespace=str(values.get("SURREAL_NAMESPACE", "open_notebook")),
             database=str(values.get("SURREAL_DATABASE", "open_notebook")),
         )
-        code, log = run_command(command)
+        # The dump command writes into a directory the script owns, so a
+        # successful command always leaves a dump to back up. The directory is
+        # substituted for ``{output}``; a command that names no output would
+        # otherwise be reported ok while backing up an empty directory.
+        substituted = [part.replace("{output}", str(dump_source)) for part in command]
+        if not any("{output}" in part for part in command):
+            problems.append(
+                "the --dump-command must write its export into the directory "
+                "given by the {output} placeholder"
+            )
+        code, log = run_command(substituted)
         if code != 0:
             problems.append(f"the database dump failed: {log.strip()[:500]}")
+        elif not any(path.is_file() for path in dump_source.rglob("*")):
+            problems.append(
+                "the --dump-command succeeded but wrote no file into {output}"
+            )
     else:
         problems.append(
             "no database dump was supplied; pass --dump-file or --dump-command"
@@ -147,7 +161,9 @@ def main() -> int:
     create_parser.add_argument("--env", type=Path, help="the deployment's .env")
     create_parser.add_argument("--dump-file", help="an existing SurrealDB export")
     create_parser.add_argument(
-        "--dump-command", help="a shell command that writes the database export"
+        "--dump-command",
+        help="a shell command that writes the database export; use {output} "
+        "for the directory it must write into",
     )
     create_parser.add_argument("--import-root", help="the read-only import collection")
     create_parser.add_argument("--data-volume", help="the application data directory")

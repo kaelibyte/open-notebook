@@ -73,6 +73,23 @@ def archive(args: argparse.Namespace) -> int:
     if not isinstance(digests, dict):
         print("ERROR: the export manifest carries no document digests", file=sys.stderr)
         return 1
+    # The export manifest is the authority on export scope. An archive that
+    # recorded an empty scope for a scoped export would describe a different
+    # release from the one that shipped, so the scope is taken from the
+    # manifest and an explicit --scope must agree with it.
+    export_scope = manifest.get("scope")
+    if not isinstance(export_scope, list):
+        print("ERROR: the export manifest carries no scope", file=sys.stderr)
+        return 1
+    scope = [str(item) for item in args.scope or []]
+    if scope and sorted(scope) != sorted(str(item) for item in export_scope):
+        print(
+            "ERROR: --scope does not match the export manifest scope "
+            f"({sorted(scope)} != {sorted(str(item) for item in export_scope)})",
+            file=sys.stderr,
+        )
+        return 1
+    scope = [str(item) for item in export_scope]
     snapshot = {
         "id": args.snapshot or manifest.get("snapshot_id"),
         "active_id": args.active_snapshot,
@@ -104,7 +121,7 @@ def archive(args: argparse.Namespace) -> int:
         written = archive_module.write_archive(
             output,
             snapshot=snapshot,
-            scope=[item for item in args.scope or []],
+            scope=scope,
             documents=_documents(export_dir),
             export_digests={str(k): str(v) for k, v in digests.items()},
             reports=_reports(args),
@@ -143,9 +160,20 @@ def verify(args: argparse.Namespace) -> int:
         "ok": not problems,
     }
     if contents.manifest and args.preflight:
-        report["preflight"] = replay_module.preflight_matches(contents)
+        preflight = replay_module.preflight_matches(contents)
+        report["preflight"] = preflight
+        # A check the operator asked for that did not pass is a failed
+        # verification, not a footnote: an operator reading the exit code must
+        # not be told a build is fine when its verifier is not the archived one
+        # or could not be resolved at all.
+        if preflight.get("status") != replay_module.PASSED:
+            report["problems"] = [
+                *problems,
+                f"preflight: {preflight.get('reason') or preflight.get('status')}",
+            ]
+            report["ok"] = False
     emit(report)
-    return 0 if not problems else 1
+    return 0 if report["ok"] else 1
 
 
 def main() -> int:

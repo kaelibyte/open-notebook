@@ -260,3 +260,52 @@ def test_an_unsupported_entry_blocks_release(tmp_path: Path) -> None:
     assert pilot["inventory"]["complete"] is False
     assert pilot["release_ready"] is False
     assert report["next_stage"] == "pilot"
+
+
+def test_a_stage_without_review_inputs_is_not_ready(tmp_path: Path) -> None:
+    """Zero supplied assertions is unknown review state, not a finished review.
+
+    Reading "nothing reported" as "nothing outstanding" would release a stage
+    nobody had reviewed at all.
+    """
+    root = tmp_path / "noinputs"
+    (root / "pilot").mkdir(parents=True)
+    (root / "pilot" / "hose.pdf").write_text("%PDF-1.4 hose")
+    manifest = parse_manifest(
+        {
+            "corpus": "coolant",
+            "items": [{"key": "pilot/hose.pdf", "collection": "pilot"}],
+        }
+    )
+    report = rollout.rollout_report(
+        manifest=manifest,
+        assertions_by_stage={},
+        root=root,
+        inventory=scan_inventory(root, manifest, verify_hashes=False),
+    )
+    pilot = next(stage for stage in report["stages"] if stage["stage"] == "pilot")
+    assert pilot["inventory"]["complete"] is True
+    assert pilot["review_supplied"] is False
+    assert pilot["release_ready"] is False
+    assert "no_review_inputs" in pilot["blocking"]
+    assert report["next_stage"] == "pilot"
+
+
+def test_a_blocked_stage_names_each_reason(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    report = rollout.rollout_report(
+        manifest=_manifest(root),
+        assertions_by_stage={"pilot": [_assertion(state="unreviewed")]},
+        unresolved_by_stage={"pilot": [{"key": "a", "reason": "r"}]},
+        root=root,
+        inventory=_inventory(root),  # type: ignore[arg-type]
+    )
+    pilot = next(stage for stage in report["stages"] if stage["stage"] == "pilot")
+    # The fixture's missing entry belongs to the customer stage, so the pilot
+    # is blocked by its outstanding review and unresolved case only.
+    assert "outstanding_review" in pilot["blocking"]
+    assert "unresolved_cases" in pilot["blocking"]
+    customer = next(
+        stage for stage in report["stages"] if stage["stage"] == "customer_internal"
+    )
+    assert "missing_entries" in customer["blocking"]

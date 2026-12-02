@@ -301,6 +301,32 @@ def review_coverage(assertions: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _blocking(
+    has_content: bool,
+    review_supplied: bool,
+    reconciliation: Mapping[str, Any],
+    coverage: Mapping[str, Any],
+    unresolved_cases: Sequence[Mapping[str, Any]],
+) -> list[str]:
+    """Why a stage is not ready, in the order an operator would fix it."""
+    reasons: list[str] = []
+    if not has_content:
+        reasons.append("no_manifest_entries")
+    if not review_supplied:
+        reasons.append("no_review_inputs")
+    counts = reconciliation.get("counts") or {}
+    for outcome in ("missing", "unresolved", "unsupported"):
+        if counts.get(outcome):
+            reasons.append(f"{outcome}_entries")
+    if not reconciliation.get("complete"):
+        reasons.append("incomplete_reconciliation")
+    if coverage.get("remaining_manual_review"):
+        reasons.append("outstanding_review")
+    if unresolved_cases:
+        reasons.append("unresolved_cases")
+    return reasons
+
+
 def stage_report(
     *,
     scope: StageScope,
@@ -317,6 +343,11 @@ def stage_report(
     # that called four empty stages ready would say the corpus had been
     # released when none of it had.
     has_content = reconciliation["manifest_entries"] > 0
+    # A stage with content but no supplied review inputs has an *unknown* review
+    # state, not a completed one: zero assertions means "nothing was reported",
+    # and reading that as "nothing outstanding" would release an entirely
+    # unreviewed stage.
+    review_supplied = bool(assertions)
     return {
         "format": ROLLOUT_FORMAT,
         "stage": scope.stage,
@@ -331,11 +362,16 @@ def stage_report(
             for item in unresolved_cases
         ],
         "unresolved_count": len(unresolved_cases),
+        "review_supplied": review_supplied,
         "release_ready": (
             has_content
+            and review_supplied
             and reconciliation["complete"]
             and coverage["remaining_manual_review"] == 0
             and not unresolved_cases
+        ),
+        "blocking": _blocking(
+            has_content, review_supplied, reconciliation, coverage, unresolved_cases
         ),
     }
 
