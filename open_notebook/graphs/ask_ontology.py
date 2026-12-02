@@ -22,6 +22,7 @@ than inside the prose.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, Mapping, Sequence, cast
 
 from ai_prompter import Prompter
@@ -88,6 +89,15 @@ def scope_for(thread: Mapping[str, Any], query: str = "") -> retrieval.Retrieval
     )
 
 
+def _query_scope(
+    thread: Mapping[str, Any], registry: EvidenceRegistry | None, query: str
+) -> retrieval.RetrievalScope:
+    """The scope for one query; the snapshot is pinned once per question."""
+    if registry is None:
+        return scope_for(thread, query)
+    return replace(scope_for(thread, query), snapshot_id=registry.snapshot_id)
+
+
 def _queries(state: Mapping[str, Any]) -> list[str]:
     """The question, then the strategy's search terms."""
     queries = [str(state.get("question") or "").strip()]
@@ -99,10 +109,27 @@ def _queries(state: Mapping[str, Any]) -> list[str]:
     return [query for query in queries if query]
 
 
-async def prepare(thread: Mapping[str, Any], config: Mapping[str, Any]) -> None:
-    """Refuse an ontology Ask whose models cannot run here, before any prose."""
+async def prepare(
+    thread: Mapping[str, Any],
+    config: Mapping[str, Any],
+    *,
+    strategy_model: Any = None,
+    answer_model: Any = None,
+    final_answer_model: Any = None,
+) -> None:
+    """Refuse an ontology Ask whose models cannot run here, before any prose.
+
+    The models the request selected are judged when they are passed: they are
+    what the workflow uses, and an unrelated default must not block them.
+    Without them the configured default Tools (or Chat) model stands in for
+    all three Ask roles.
+    """
     scope = scope_for(thread)
-    readiness = await evaluate_ask_models()
+    readiness = await evaluate_ask_models(
+        strategy_model=strategy_model,
+        answer_model=answer_model,
+        final_answer_model=final_answer_model,
+    )
     missing = [role for role in ASK_ROLES if role in readiness.missing]
     if missing:
         raise ConfigurationError(
@@ -124,7 +151,9 @@ async def retrieve(state: ThreadState, config: RunnableConfig) -> dict[str, Any]
     registry: EvidenceRegistry | None = None
     for query in _queries(values):
         try:
-            found = await retrieval.retrieve_evidence(scope_for(values, query), query)
+            found = await retrieval.retrieve_evidence(
+                _query_scope(values, registry, query), query
+            )
         except OpenNotebookError:
             raise
         except Exception as e:
@@ -132,6 +161,10 @@ async def retrieve(state: ThreadState, config: RunnableConfig) -> dict[str, Any]
             raise error_class(message) from e
         if registry is None:
             registry = found
+        else:
+            # A strategy term may find what the question's words did not, so
+            # every query's evidence is kept, under the first query's snapshot.
+            registry.merge(found)
     if registry is None:
         raise InvalidInputError("ontology retrieval needs a question to search for")
     if not registry.rows:

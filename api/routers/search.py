@@ -65,16 +65,18 @@ async def _require_ontology_enabled() -> None:
 
 
 async def _search_ontology(search_request: SearchRequest, notebook_ids: List[str]):
-    from open_notebook.ontology.readiness import evaluate_readiness
+    """Ontology search: no model is needed unless vector discovery is asked for."""
+    from open_notebook.ontology.readiness import evaluate_ask_models
 
     await _require_ontology_enabled()
-    readiness = await evaluate_readiness()
-    if not readiness.ask_ready:
-        raise HTTPException(
-            status_code=503,
-            detail="Ontology retrieval is not ready: "
-            + ", ".join(readiness.ask_issues),
-        )
+    if search_request.vector_discovery:
+        readiness = await evaluate_ask_models()
+        if "embedding" in readiness.missing:
+            raise ConfigurationError(
+                "Ontology vector discovery needs an embedding model that is "
+                "usable in this deployment. Configure one under Manage → Models, "
+                "or search without vector discovery."
+            )
     scope = _ontology_scope(
         corpus_id=search_request.corpus_id,
         notebook_ids=notebook_ids,
@@ -85,8 +87,8 @@ async def _search_ontology(search_request: SearchRequest, notebook_ids: List[str
     )
     registry = await retrieve_evidence(scope, search_request.query)
     return SearchResponse(
-        results=registry.evidence_ids,
-        total_count=len(registry.evidence_ids),
+        results=registry.evidence,
+        total_count=len(registry.rows),
         search_type="ontology",
         ontology=registry.as_response(),
     )
@@ -172,16 +174,6 @@ async def _prepare_ask(ask_request: AskRequest):
             limit=ontology.limit,
             terms=(ask_request.question,),
         )
-        await prepare(
-            {
-                "corpus_id": ontology.corpus_id,
-                "notebook_ids": notebook_ids,
-                "snapshot_id": ontology.snapshot_id,
-                "vector": ontology.vector,
-                "limit": ontology.limit,
-            },
-            {},
-        )
     else:
         # Cheapest check first: a malformed or unknown scope fails before any
         # model lookup or embedding check can mask it.
@@ -212,6 +204,21 @@ async def _prepare_ask(ask_request: AskRequest):
     # allow before the streaming response starts, where the error would only
     # reach the client as an in-band event.
     await guard_ask_models(strategy_model, answer_model, final_answer_model)
+
+    if ontology is not None:
+        await prepare(
+            {
+                "corpus_id": ontology.corpus_id,
+                "notebook_ids": notebook_ids,
+                "snapshot_id": ontology.snapshot_id,
+                "vector": ontology.vector,
+                "limit": ontology.limit,
+            },
+            {},
+            strategy_model=strategy_model,
+            answer_model=answer_model,
+            final_answer_model=final_answer_model,
+        )
 
     if ontology is None:
         # Keyword and graph retrieval in ontology mode work without embeddings;
@@ -290,14 +297,23 @@ async def stream_ask_response(
                     answer_data = {"type": "answer", "content": answer}
                     yield f"data: {json.dumps(answer_data)}\n\n"
 
-            elif "write_final_answer" in chunk or "write_ontology_answer" in chunk:
-                node = chunk.get("write_final_answer") or chunk["write_ontology_answer"]
-                final_answer = node["final_answer"]
+            elif "write_final_answer" in chunk:
+                final_answer = chunk["write_final_answer"]["final_answer"]
                 final_data = {"type": "final_answer", "content": final_answer}
                 yield f"data: {json.dumps(final_data)}\n\n"
 
+            elif "write_ontology_answer" in chunk:
+                # Held back: the citation check may still edit this prose, and
+                # an event cannot be retracted.
+                final_answer = chunk["write_ontology_answer"]["final_answer"]
+
             elif "verify" in chunk:
+                # The verified prose is the answer; a rejected citation never
+                # reaches the client.
+                final_answer = chunk["verify"].get("final_answer", final_answer)
                 evidence = chunk["verify"].get("ontology_evidence") or evidence
+                final_data = {"type": "final_answer", "content": final_answer}
+                yield f"data: {json.dumps(final_data)}\n\n"
 
         # Send completion signal
         completion_data: dict = {
@@ -402,10 +418,13 @@ async def ask_knowledge_base_simple(ask_request: AskRequest):
             ),
             stream_mode="updates",
         ):
-            if "write_final_answer" in chunk or "write_ontology_answer" in chunk:
-                node = chunk.get("write_final_answer") or chunk["write_ontology_answer"]
-                final_answer = node["final_answer"]
+            if "write_final_answer" in chunk:
+                final_answer = chunk["write_final_answer"]["final_answer"]
+            if "write_ontology_answer" in chunk:
+                final_answer = chunk["write_ontology_answer"]["final_answer"]
             if "verify" in chunk:
+                # The citation check may remove keys it rejected.
+                final_answer = chunk["verify"].get("final_answer", final_answer)
                 evidence = chunk["verify"].get("ontology_evidence") or evidence
 
         if not final_answer:

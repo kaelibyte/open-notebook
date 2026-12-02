@@ -576,3 +576,129 @@ def test_a_recorded_run_reports_the_same_evidence_and_snapshot(corpus):
         )
     )
     assert other is None
+
+
+# --------------------------------------------------------------------------
+# Findings from the adversarial review, each as a regression test
+
+
+def test_a_missing_edition_with_a_clause_stays_missing(corpus):
+    # "ISO 1402:2099 clause 4.3.2": every held edition has a clause 4.3.2 (the
+    # 2019 one prints it, the 2015 one reaches it through a reference), but
+    # none of them is the edition that was asked for.
+    registry = _retrieve(corpus, "ISO 1402:2099 clause 4.3.2")
+    assert registry.diagnostics["target"] == {
+        "kind": "edition",
+        "value": "ISO 1402:2099",
+        "status": "missing",
+    }
+    assert all(row.tier != "exact_clause" for row in registry.rows)
+    assert all(row.tier != "edition" for row in registry.rows)
+
+
+def test_a_clause_is_scoped_to_the_edition_named_with_it(corpus):
+    # The named edition's own requirements exit first, then its clause.
+    registry = _retrieve(corpus, "ISO 1402:2015 clause 5")
+    assert registry.diagnostics["target"]["status"] == "held"
+    tiers = [row.tier for row in registry.rows]
+    assert tiers[0] == "edition"
+    ids = [row.evidence_id for row in registry.rows]
+    assert corpus.evidence_id("pressure") in ids
+    assert ids.index(corpus.evidence_id("pressure")) < len(ids)
+    # Clauses 4.2.1.1 and 4.3.2 belong to the 2019 edition, so asking for them
+    # in the held 2015 edition finds no exact clause there, even though the
+    # 2015 edition reaches clause 4.3.2 through a reference.
+    for clause in ("4.2.1.1", "4.3.2"):
+        other = _retrieve(corpus, f"ISO 1402:2015 clause {clause}")
+        assert other.diagnostics["target"]["status"] == "held"
+        assert all(row.tier != "exact_clause" for row in other.rows)
+
+
+def test_the_request_limit_bounds_the_returned_evidence(corpus):
+    full = _retrieve(corpus, "hose coolant temperature")
+    assert len(full.rows) > 1
+    limited = dbsupport.run(
+        retrieval.retrieve_evidence(_scope(corpus, limit=1), "hose coolant temperature")
+    )
+    assert len(limited.rows) == 1
+    assert limited.evidence_ids == full.evidence_ids[:1]
+
+
+def test_a_vector_hit_never_replaces_a_keyword_candidate(corpus, monkeypatch):
+    class _Embedding:
+        async def embed(self, texts):
+            return [[1.0, 0.0] for _ in texts]
+
+    async def embedding_model():
+        return _Embedding()
+
+    monkeypatch.setattr(
+        "open_notebook.ai.models.model_manager.get_embedding_model",
+        embedding_model,
+    )
+    from open_notebook.ontology.config import reset_ontology_settings
+
+    monkeypatch.setenv("OPEN_NOTEBOOK_ONTOLOGY_ENABLED", "true")
+    reset_ontology_settings()
+    try:
+        registry = dbsupport.run(
+            retrieval.retrieve_evidence(_scope(corpus, vector=True), "coolant")
+        )
+    finally:
+        monkeypatch.delenv("OPEN_NOTEBOOK_ONTOLOGY_ENABLED", raising=False)
+        reset_ontology_settings()
+    by_id = {row.evidence_id: row.tier for row in registry.rows}
+    # A row the keyword tier found stays a keyword row even when the vector
+    # tier also finds it.
+    assert by_id[corpus.evidence_id("temperature")] == "keyword"
+
+
+def _applicability_row(corpus, assertion: str) -> dict[str, Any]:
+    registry = dbsupport.run(
+        retrieval.retrieve_evidence(
+            _scope(corpus), "coolant temperature limit under review"
+        )
+    )
+    return next(
+        item for item in registry.applicability if item["assertion_id"] == assertion
+    )
+
+
+def _set_review_state(corpus, assertion: str, state: str) -> None:
+    """Put every record of one claim into ``state``.
+
+    An UPDATE with a record-typed ``WHERE`` filter is unreliable on this
+    driver, so the update runs a few times per record, as a reviewer would.
+    """
+    ident = assertion.partition(":")[2]
+    dbsupport.query_or_error(
+        "UPDATE type::thing('ontology_assertion', $ident) SET "
+        "review_state = $state RETURN AFTER;",
+        {"ident": ident, "state": state},
+    )
+    revisions = dbsupport.query(
+        "SELECT id FROM ontology_assertion_revision "
+        "WHERE assertion = type::thing('ontology_assertion', $ident);",
+        {"ident": ident},
+    )
+    for revision in revisions or []:
+        for _ in range(3):
+            dbsupport.query_or_error(
+                "UPDATE $rid SET review_state = $state RETURN AFTER;",
+                {"rid": revision["id"], "state": state},
+            )
+
+
+def test_candidacy_requires_the_claim_and_its_revision_approved(corpus):
+    # The same rule the applicability evaluator applies: a claim is a
+    # candidate until both the claim and the revision citing the evidence are
+    # approved.
+    assertion = corpus.assertion_keys["candidate"]
+    start = _applicability_row(corpus, assertion)
+    assert start["candidate"] is True
+    assert start["review_state"] != "approved"
+
+    _set_review_state(corpus, assertion, "approved")
+    approved = _applicability_row(corpus, assertion)
+    assert approved["candidate"] is False
+    assert approved["review_state"] == "approved"

@@ -125,31 +125,58 @@ def test_search_ontology_requires_a_corpus(client, enabled):
     assert "corpus" in response.json()["detail"]
 
 
-def test_search_ontology_returns_the_evidence_registry(client, enabled):
-    from open_notebook.ontology.retrieval import EvidenceRegistry, RetrievalScope
+def _registry_with_evidence():
+    from open_notebook.ontology.retrieval import (
+        EvidenceRegistry,
+        EvidenceRow,
+        RetrievalScope,
+    )
 
     registry = EvidenceRegistry(
         scope=RetrievalScope(
-            corpus=enabled, notebook_ids=["notebook:one"], terms=("clause 4.2",)
+            corpus="ontology_corpus:tests",
+            notebook_ids=["notebook:one"],
+            terms=("clause 4.2",),
         ),
-        corpus_id=enabled,
+        corpus_id="ontology_corpus:tests",
         snapshot_id="ontology_snapshot:published",
         snapshot_key="ontology_snapshot:published",
         notebook_ids=("notebook:one",),
         binding_generation=2,
     )
-    with (
-        patch(
-            "api.routers.search.retrieve_evidence", new=AsyncMock(return_value=registry)
-        ),
-        patch(
-            "open_notebook.ontology.readiness.evaluate_readiness",
-            new=AsyncMock(
-                return_value=MagicMock(
-                    ask_ready=True, ask_issues=(), checks={}, issues=()
-                )
-            ),
-        ),
+    registry.returned(
+        [
+            EvidenceRow(
+                evidence_id="ontology_evidence:aaa",
+                corpus="ontology_corpus:tests",
+                revision="ontology_assertion_revision:aaa",
+                assertion="ontology_assertion:aaa",
+                statement="The hose shall resist 120 °C.",
+                source="source:one",
+                asset="ontology_source_asset:one",
+                binding_sha256="a" * 64,
+                edition="ISO 1402:2019",
+                page=1,
+                printed_label=None,
+                clause="4.2.1.1",
+                table=None,
+                row=None,
+                row_label=None,
+                column=None,
+                figure=None,
+                bbox=None,
+                tier="exact_clause",
+                score=1.0,
+            )
+        ]
+    )
+    return registry
+
+
+def test_search_ontology_returns_the_evidence_registry(client, enabled):
+    registry = _registry_with_evidence()
+    with patch(
+        "api.routers.search.retrieve_evidence", new=AsyncMock(return_value=registry)
     ):
         response = client.post(
             "/api/search",
@@ -163,7 +190,13 @@ def test_search_ontology_returns_the_evidence_registry(client, enabled):
     assert response.status_code == 200, response.text
     payload = response.json()
     assert payload["search_type"] == "ontology"
-    assert payload["results"] == []
+    # The results are the structured evidence records, not bare ID strings.
+    assert payload["total_count"] == 1
+    assert [row["evidence_id"] for row in payload["results"]] == [
+        "ontology_evidence:aaa"
+    ]
+    assert payload["results"][0]["clause"] == "4.2.1.1"
+    assert payload["ontology"]["evidence_ids"] == ["ontology_evidence:aaa"]
     assert payload["ontology"]["snapshot_key"] == "ontology_snapshot:published"
 
 
@@ -193,6 +226,57 @@ def test_ontology_ask_rejects_a_model_the_policy_does_not_allow(client, enabled)
         response = client.post("/api/search/ask/simple", json=_ask_body(enabled=True))
     assert response.status_code == 422
     graph.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_both_ask_routes_return_the_verified_prose(client, enabled):
+    models = [
+        _model("model:strategy"),
+        _model("model:answer"),
+        _model("model:final"),
+        _model("model:strategy"),
+        _model("model:answer"),
+        _model("model:final"),
+    ]
+    unverified = "Resists 120 °C [evidence:ontology_evidence:ffff]."
+    verified = "Resists 120 °C."
+    chunks = [
+        {"write_ontology_answer": {"final_answer": unverified}},
+        {
+            "verify": {
+                "final_answer": verified,
+                "ontology_evidence": {**_report(), "rejected_citations": ["ffff"]},
+            }
+        },
+    ]
+    with (
+        patch("api.routers.search.Model.get", new=AsyncMock(side_effect=models)),
+        patch("api.routers.search.guard_ask_models", new=AsyncMock(return_value=None)),
+        patch(
+            "api.routers.search.ontology_graph",
+            return_value=MagicMock(astream=_graph(*chunks)),
+        ),
+        patch(
+            "open_notebook.graphs.ask_ontology.evaluate_ask_models",
+            new=AsyncMock(return_value=MagicMock(missing=("embedding",), usable=())),
+        ),
+    ):
+        simple = client.post("/api/search/ask/simple", json=_ask_body())
+        stream = client.post("/api/search/ask", json=_ask_body())
+
+    # A rejected citation never reaches the client, by either route.
+    assert simple.status_code == 200, simple.text
+    assert simple.json()["answer"] == verified
+    events = [
+        json.loads(line[len("data: ") :])
+        for line in stream.text.splitlines()
+        if line.startswith("data: ")
+    ]
+    assert [event["type"] for event in events] == ["final_answer", "complete"]
+    assert events[0]["content"] == verified
+    assert events[-1]["final_answer"] == verified
+    # The rejected key is reported as rejected, never as the answer.
+    assert events[-1]["evidence"]["rejected_citations"] == ["ffff"]
 
 
 @pytest.mark.asyncio

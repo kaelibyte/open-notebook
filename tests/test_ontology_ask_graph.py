@@ -300,3 +300,108 @@ async def test_prepare_blocks_vector_discovery_without_an_embedding_model(
     await ask_ontology.prepare(thread, {})
     with pytest.raises(ConfigurationError, match="embedding model"):
         await ask_ontology.prepare({**thread, "vector": True}, {})
+
+
+# --------------------------------------------------------------------------
+# The problems an adversarial review found, each as a regression test
+
+
+def test_a_designation_after_prose_is_still_recognised():
+    # "What does ISO 1402:2019 require?" must not read "DOES ISO" as a family.
+    condition = ask_ontology.retrieval.parse_condition(
+        "What does ISO 1402:2019 require?"
+    )
+    assert condition.editions == ("ISO 1402:2019",)
+    assert ask_ontology.retrieval.parse_condition("What does ISO 1402 require?")
+    assert ask_ontology.retrieval.parse_condition("DIN EN 853:2016").editions == (
+        "DIN EN 853:2016",
+    )[:1] or ask_ontology.retrieval.parse_condition("DIN EN 853:2016").editions == (
+        "EN 853:2016",
+    )
+
+
+@pytest.mark.asyncio
+async def test_every_strategy_query_contributes_evidence(monkeypatch, ontology_on):
+    from open_notebook.graphs.ask import Search, Strategy
+
+    first = _registry(_row("aaa"))
+    second = _registry(_row("bbb"))
+    calls: list[str] = []
+
+    async def retrieve_evidence(scope: Any, query: str) -> EvidenceRegistry:
+        calls.append(f"{query}@{scope.snapshot_id}")
+        found = first if len(calls) == 1 else second
+        if found is first:
+            # What the real retrieval reports: it pinned the active snapshot.
+            found = replace_record(found)
+        return found
+
+    def replace_record(registry: EvidenceRegistry) -> EvidenceRegistry:
+        from open_notebook.ontology.retrieval import EvidenceRegistry as _R
+
+        other = _R(
+            scope=registry.scope,
+            corpus_id=registry.corpus_id,
+            snapshot_id=registry.snapshot_id,
+            snapshot_key=registry.snapshot_key,
+            notebook_ids=registry.notebook_ids,
+            binding_generation=registry.binding_generation,
+            diagnostics=registry.diagnostics,
+        )
+        other.returned(registry.rows)
+        return other
+
+    monkeypatch.setattr(ask_ontology.retrieval, "retrieve_evidence", retrieve_evidence)
+    monkeypatch.setattr(
+        ask_ontology, "provision_langchain_model", _async_return(_model("partial"))
+    )
+    state = {
+        "question": "nothing matches these words",
+        "strategy": Strategy(
+            reasoning="r", searches=[Search(term="ISO 1402:2019", instructions="x")]
+        ),
+        "notebook_ids": ["notebook:one"],
+        "corpus_id": "ontology_corpus:tests",
+    }
+    result = await ask_ontology.retrieve(cast(ThreadState, state), {"configurable": {}})
+    registry = result["ontology_registry"]
+    assert registry.evidence_ids == [
+        "ontology_evidence:aaa",
+        "ontology_evidence:bbb",
+    ]
+    # The first query has no explicit pin, so it resolves the active
+    # snapshot; the strategy term reads the snapshot that first query pinned.
+    assert calls == [
+        "nothing matches these words@None",
+        "ISO 1402:2019@ontology_snapshot:published",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_prepare_judges_the_models_the_request_selected(monkeypatch, ontology_on):
+    from open_notebook.ontology.readiness import AskModelReadiness
+
+    seen: list[tuple[Any, Any, Any]] = []
+
+    async def readiness(settings: Any = None, **kwargs: Any) -> AskModelReadiness:
+        seen.append(
+            (
+                kwargs.get("strategy_model"),
+                kwargs.get("answer_model"),
+                kwargs.get("final_answer_model"),
+            )
+        )
+        return AskModelReadiness(
+            usable=("strategy", "answer", "final_answer"), missing=("embedding",)
+        )
+
+    monkeypatch.setattr(ask_ontology, "evaluate_ask_models", readiness)
+    models = ("model:strategy", "model:answer", "model:final")
+    await ask_ontology.prepare(
+        {"corpus_id": "ontology_corpus:tests", "notebook_ids": ["notebook:one"]},
+        {},
+        strategy_model=models[0],
+        answer_model=models[1],
+        final_answer_model=models[2],
+    )
+    assert seen == [models]

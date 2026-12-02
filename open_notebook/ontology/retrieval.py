@@ -83,10 +83,20 @@ _TIER_BONUS = {
 }
 
 _WORD = re.compile(r"[^\W_]+(?:[.\-:][^\W_]+)*", re.UNICODE)
+#: Words a standard designation may start with. The family part of a
+#: designation is only these, so ordinary prose in front of a number
+#: (``does ISO`` in "What does ISO 1402:2019 require?") is not swallowed.
+_STANDARD_WORDS = (
+    "ISO|IEC|EN|DIN|BS|ANSI|ASTM|ASME|UL|CSA|JIS|GB|SAE|MIL|NF|UNI|NEN|"
+    "VDE|SIS|SFS|NBN|SN|MSZ|STN|GOST|KS|IS|SAA|CAN|ABNT|EN\s+ISO"
+)
 _DESIGNATION = re.compile(
-    r"\b(?P<family>[A-Za-z]{2,8}(?:\s+[A-Za-z]{2,8})?)"
-    r"[ ]?(?P<number>\d{2,6}(?:[.\-/]\d{1,4})*)"
-    r"(?:[:\-](?P<year>(?:19|20)\d{2}))?\b"
+    r"(?<![\w.-])(?P<family>\b(?:" + _STANDARD_WORDS + r")\b"
+    r"(?!(?:\s+(?:" + _STANDARD_WORDS + r")\b))"
+    r"(?:\s+(?:" + _STANDARD_WORDS + r")\b)?)"
+    r"\s*(?P<number>\d{2,6}(?:[.\-/]\d{1,4})*)"
+    r"(?:\s*[:\-]\s*(?P<year>(?:19|20)\d{2}))?(?![\w.-])",
+    re.IGNORECASE,
 )
 _CLAUSE = re.compile(
     r"\b(?:clause|cl\.|section|§|par\.?|paragraph)\s*"
@@ -182,14 +192,12 @@ def parse_condition(query: str) -> Condition:
     text = " ".join(str(query or "").split())
     editions: list[str] = []
     for match in _DESIGNATION.finditer(text):
-        designation = " ".join(
-            part
-            for part in (
-                match.group("family").upper(),
-                match.group("number"),
-                f":{match.group('year')}" if match.group("year") else "",
-            )
-            if part
+        year = f":{match.group('year')}" if match.group("year") else ""
+        designation = (
+            " ".join(match.group("family").upper().split())
+            + " "
+            + match.group("number")
+            + year
         )
         if designation not in editions:
             editions.append(designation)
@@ -347,6 +355,31 @@ class EvidenceRegistry:
         for row in self.rows:
             self._by_id[row.evidence_id] = row
             self._citing.add(row.evidence_id)
+
+    def merge(self, other: "EvidenceRegistry") -> None:
+        """Add another query's evidence, keeping the reference and citation order.
+
+        Only evidence of the same corpus, the same pinned snapshot and the same
+        notebook scope is merged; anything else is a different answer.
+        """
+        if (other.corpus_id, other.snapshot_id) != (self.corpus_id, self.snapshot_id):
+            raise InvalidInputError(
+                "evidence of another snapshot cannot join this registry"
+            )
+        if set(other.notebook_ids) != set(self.notebook_ids):
+            raise InvalidInputError(
+                "evidence of another notebook scope cannot join this registry"
+            )
+        for row in other.rows:
+            if row.evidence_id not in self._by_id:
+                self.rows.append(row)
+                self._by_id[row.evidence_id] = row
+                self._citing.add(row.evidence_id)
+        for evidence_id, row in other._by_id.items():
+            self._by_id.setdefault(evidence_id, row)
+        for item in other.applicability:
+            if item not in self.applicability:
+                self.applicability.append(item)
 
     def recorded_ids(self) -> list[str]:
         """The IDs a recorded run names: the returned rows and the hops it read."""
@@ -984,10 +1017,9 @@ class _Ranker:
         """
         existing = self._seen.get(row.evidence_id)
         if existing is not None:
-            if existing.exact or (existing.tier, existing.score) >= (
-                row.tier,
-                row.score,
-            ):
+            rank = _TIER_BONUS.get(row.tier, 0.0)
+            current = _TIER_BONUS.get(existing.tier, 0.0)
+            if existing.exact or (current, existing.score) >= (rank, row.score):
                 return False
             self.candidates.remove(existing)
         self._order += 1
@@ -1009,8 +1041,9 @@ class _Ranker:
             reverse=True,
         )
 
-    def rows(self) -> list[EvidenceRow]:
-        return [item.row for item in self.ordered()[: self.limit]]
+    def rows(self, limit: int) -> list[EvidenceRow]:
+        """The best ``limit`` rows; the larger budget stays internal to ranking."""
+        return [item.row for item in self.ordered()[: max(limit, 0)]]
 
 
 def _evidence_for_claim(
@@ -1168,7 +1201,7 @@ async def retrieve_evidence(scope: RetrievalScope, query: str) -> EvidenceRegist
         for row in vector_rows:
             ranker.add(row)
 
-    rows = ranker.rows()
+    rows = ranker.rows(scope.limit)
     registry.returned(rows)
     # The graph neighbours an answer may cite are registered too: their IDs
     # are real evidence this request read, and their bindings are checked
@@ -1212,7 +1245,9 @@ async def _exit_target(
         ]
         if held:
             target = {"kind": "edition", "value": held[0], "status": "held"}
-            rows = _claim_rows_for_edition(view, held[0], evidence_all, "edition")
+            rows = _claim_rows_for_edition(
+                view, held[0], evidence_all, "edition", editions=editions
+            )
         else:
             target = {
                 "kind": "edition",
@@ -1225,14 +1260,22 @@ async def _exit_target(
             target = bare
             rows = _claim_rows_for_edition(view, bare["value"], evidence_all, "edition")
 
+    if condition.clauses and target is not None and target["status"] == "missing":
+        # The edition the question names is not held. Another edition's
+        # clause must not be promoted into an exact target for it.
+        return [], target
+
     if condition.clauses:
-        rows = _clause_target(view, condition.clauses, evidence_all)
+        edition = target["value"] if target and target["kind"] == "edition" else None
+        rows = _clause_target(view, condition.clauses, evidence_all, edition=edition)
         if rows:
             target = {
                 "kind": "clause",
                 "value": condition.clauses[0],
                 "status": "held",
             }
+            if edition:
+                target["edition"] = edition
         elif target is None:
             target = {
                 "kind": "clause",
@@ -1246,8 +1289,15 @@ def _clause_target(
     view: SnapshotView,
     clauses: Sequence[str],
     evidence_all: list[dict[str, Any]],
+    *,
+    edition: str | None = None,
 ) -> list[EvidenceRow]:
-    """The evidence printed at a named clause, the exact clause before its sub-clauses."""
+    """The evidence printed at a named clause, exact before sub-clauses.
+
+    When the question names an edition as well, only evidence whose claim
+    invokes that edition is a target: the same clause number in another
+    edition is a different requirement.
+    """
     printed: list[tuple[str, str, dict[str, Any]]] = []
     for evidence in evidence_all:
         clause = _text(_locator(view, evidence).get("clause"))
@@ -1255,8 +1305,13 @@ def _clause_target(
             printed.append((_norm(clause), clause, evidence))
     wanted = [_norm(clause).rstrip(".") for clause in clauses]
     for exact in (True, False):
-        rows: list[EvidenceRow] = []
+        rows = []
         for normalised, clause, evidence in printed:
+            if edition is not None:
+                assertion = _assertion_of(view, evidence)
+                invoked = _edition_of(view, assertion)
+                if _loose(invoked) != _loose(edition):
+                    continue
             if exact:
                 matched = [
                     target
@@ -1309,39 +1364,55 @@ def _claim_rows_for_edition(
     designation: str,
     evidence_all: list[dict[str, Any]],
     tier: str,
+    *,
+    editions: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[EvidenceRow]:
     """The evidence of every requirement that invokes ``designation``.
 
-    A requirement invokes an edition when it states it, when its revision's
-    payload states it, or when one of its references resolves to the edition
-    or to its family. All three are things the corpus recorded, so the tier
-    follows the record rather than a guess.
+    A requirement invokes an edition when it names it, when its revision's
+    payload names it, or when one of its references resolves to the edition
+    or to its family. ``editions`` are the corpus' held edition records; a
+    requirement that names a held edition by its own designation is therefore
+    matched, whatever spelling the question used. All of these are things the
+    corpus recorded, so the tier follows the record rather than a guess.
     """
     rows: list[EvidenceRow] = []
     seen: set[str] = set()
     wanted = _loose(designation)
+    # The names a claim may use for this edition: its own printed designation,
+    # its key and IRI, and the family it belongs to. A *sibling* edition's
+    # names or its shared family name must not match, or one edition's
+    # requirements would answer for another's.
+    names: set[str] = set()
+
+    def belongs(edition: str | None) -> bool:
+        if not edition:
+            return False
+        printed = _loose(edition)
+        return printed == wanted or printed.startswith(wanted) or printed in names
+
+    for key, edition_row in (editions or {}).items():
+        candidate_names = {_loose(name) for name in _edition_names(key, edition_row)}
+        if wanted in candidate_names or _loose(key) == wanted:
+            names.update(candidate_names)
+            family = _text(_mapping(edition_row.get("metadata")).get("family"))
+            if family:
+                names.add(_loose(family))
     invoked: set[str] = set()
     for assertion in view.table("ontology_assertion"):
         identifier = str(assertion.get("key") or assertion.get("id"))
-        edition = _edition_of(view, identifier)
-        if edition and (
-            _loose(edition) == wanted or _loose(edition).startswith(wanted)
-        ):
+        if belongs(_edition_of(view, identifier)):
             invoked.add(identifier)
     for revision in view.table("ontology_assertion_revision"):
         edition = _text(_mapping(revision.get("metadata")).get("edition"))
-        if edition and (
-            _loose(edition) == wanted or _loose(edition).startswith(wanted)
-        ):
+        if belongs(edition):
             invoked.add(str(revision.get("assertion") or revision.get("assertion_key")))
     for reference in view.table("ontology_reference"):
-        target = str(reference.get("target_iri") or "")
+        target = _loose(reference.get("target_iri"))
         resolution = _mapping(reference.get("resolution"))
-        if _loose(target) and (
-            _loose(target).endswith(wanted)
-            or wanted.endswith(_loose(target))
-            or _loose(resolution.get("edition")) == wanted
-        ):
+        candidates = {target} | {_loose(name) for name in _resolution_names(resolution)}
+        candidates.discard("")
+        if candidates & ({wanted} | names):
             owner = repository._as_id(reference.get("from_assertion")) or str(
                 reference.get("from_assertion_key") or ""
             )
@@ -1356,6 +1427,28 @@ def _claim_rows_for_edition(
                 seen.add(row.evidence_id)
                 rows.append(row)
     return rows[: MAX_EDITION_REQUIREMENTS * 2]
+
+
+def _resolution_names(resolution: Mapping[str, Any]) -> list[str]:
+    """The designations and keys a reference's resolution records.
+
+    A resolution is stored either as text or as the resolution object the
+    normalizer wrote; both name the edition, its designation and its key.
+    """
+    if isinstance(resolution, str):
+        return [resolution] if resolution.strip() else []
+    names: list[str] = []
+    for field_name in ("edition", "edition_key", "designation", "family", "iri"):
+        value = resolution.get(field_name)
+        if isinstance(value, str) and value.strip():
+            names.append(value)
+    for held in resolution.get("held") or []:
+        if isinstance(held, Mapping):
+            for field_name in ("edition_key", "designation", "key"):
+                value = held.get(field_name)
+                if isinstance(value, str) and value.strip():
+                    names.append(value)
+    return names
 
 
 def _expand_graph(
@@ -1524,8 +1617,19 @@ def _applicability_rows(
             for item in metadata.get("conditions") or []
             if isinstance(item, Mapping)
         ]
-        review_state = str(
-            assertion.get("review_state") or latest.get("review_state") or "unreviewed"
+        # Approval is required of the assertion *and* of the revision that
+        # cites the evidence: an approved assertion with an unreviewed
+        # revision is still a candidate, exactly as the applicability
+        # evaluator treats it.
+        states = [
+            str(state)
+            for state in (assertion.get("review_state"), latest.get("review_state"))
+            if state
+        ]
+        review_state = (
+            "approved"
+            if states and all(state == "approved" for state in states)
+            else (states[0] if states else "unreviewed")
         )
         output.append(
             {
