@@ -441,3 +441,56 @@ def test_a_plan_with_no_risk_score_fails() -> None:
     status, reason = replay._plan_verdict({"risk_score": None})
     assert status == replay.FAILED
     assert reason is not None
+
+
+def test_prefixed_turtle_terms_expand_for_certificate_binding() -> None:
+    """A real export writes ``a racn:...``; the certificate uses full IRIs.
+
+    Comparing the literal text would reject a valid certificate whose terms
+    the candidate plainly contains.
+    """
+    from open_notebook.ontology.export import _prefix_header
+
+    turtle = (
+        "\n".join(_prefix_header("candidate"))
+        + "\n<urn:racn:a> a racn:ontology_assertion .\n"
+    ).encode()
+    terms = replay._iri_terms(turtle)
+    assert "urn:racn:ontology_assertion" in terms
+    assert "http://www.w3.org/1999/02/22-rdf-syntax-ns#type" in terms
+
+
+def test_a_certificate_using_export_syntax_binds(tmp_path: Path) -> None:
+    from open_notebook.ontology.export import _prefix_header
+
+    candidate = (
+        "\n".join(_prefix_header("candidate"))
+        + "\n<urn:racn:a> a racn:ontology_assertion .\n"
+    ).encode()
+    # Every term the export writes: the record, its type (as ``a`` and as the
+    # prefixed class), and a field predicate it emits for the record.
+    asserted = (
+        b"<urn:racn:a>\t<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>\t"
+        b"<urn:racn:ontology_assertion>\n"
+    )
+    contents = archive.ArchiveContents(
+        manifest={
+            "members": [
+                {
+                    "group": archive.GROUP_DOCUMENTS,
+                    "name": "candidate.ttl",
+                    "sha256": hashlib.sha256(candidate).hexdigest(),
+                    "size": len(candidate),
+                },
+                {
+                    "group": archive.GROUP_CERTIFICATE,
+                    "name": "cert/asserted.tsv",
+                    "sha256": hashlib.sha256(asserted).hexdigest(),
+                    "size": len(asserted),
+                },
+            ]
+        },
+        members={"candidate.ttl": candidate, "cert/asserted.tsv": asserted},
+    )
+    binding = replay._certificate_binding(contents)
+    assert binding["status"] == replay.PASSED, binding

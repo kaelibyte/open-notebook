@@ -406,3 +406,14 @@ def test_an_ordinary_file_ending_in_journal_is_kept(tmp_path: Path) -> None:
     assert (
         tmp_path / "backup" / "import_root" / "maintenance-journal"
     ).read_text() == "an ordinary engineering document"
+
+
+def test_the_migration_drill_reapplies_only_the_step_it_removed() -> None:
+    """``run_migration_up`` would upgrade an older restored copy wholesale."""
+    import asyncio
+    import inspect
+
+    source = inspect.getsource(recovery.migration_round_trip)
+    assert "run_one_up()" in source
+    assert "run_migration_up()" not in source
+    assert asyncio.iscoroutinefunction(recovery.migration_round_trip)

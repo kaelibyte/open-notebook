@@ -461,10 +461,33 @@ def verify_certificate(
         return result
 
 
+#: Turtle keywords that stand for a full IRI.
+_TURTLE_KEYWORDS = {"a": "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"}
+
+_PREFIX_DECLARATION = re.compile(r"@prefix\s+([A-Za-z][\w.-]*):\s*<([^>]+)>\s*\.")
+_PREFIXED_NAME = re.compile(r"(?<![\w<>/:#])([A-Za-z][\w.-]*):([A-Za-z_][\w.-]*)")
+
+
 def _iri_terms(data: bytes) -> set[str]:
-    """The ``<...>`` IRIs a Turtle or TSV document mentions."""
+    """Every IRI a Turtle or TSV document mentions, expanded to its full form.
+
+    A real export writes ``a racn:ontology_assertion`` and other prefixed
+    names, while a certificate's asserted table uses full IRIs. Comparing the
+    literal text would report terms the candidate plainly contains as unknown,
+    so both are expanded: ``a`` becomes ``rdf:type`` and every declared
+    ``@prefix`` is substituted.
+    """
     text = data.decode("utf-8", errors="replace")
-    return set(re.findall(r"<([^<>\s]+)>", text))
+    terms: set[str] = set(re.findall(r"<([^<>\s]+)>", text))
+    prefixes = dict(_PREFIX_DECLARATION.findall(text))
+    for name, local in _PREFIXED_NAME.findall(text):
+        namespace = prefixes.get(name)
+        if namespace is not None:
+            terms.add(f"{namespace}{local}")
+    for keyword, iri in _TURTLE_KEYWORDS.items():
+        if re.search(rf"(?<![\w<]){keyword}(?![\w>])", text):
+            terms.add(iri)
+    return terms
 
 
 def _certificate_binding(contents: archive_module.ArchiveContents) -> dict[str, Any]:

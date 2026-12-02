@@ -711,7 +711,11 @@ async def migration_round_trip() -> dict[str, Any]:
     before = await manager.get_current_version()
     await manager.runner.run_one_down()
     after_down = await manager.get_current_version()
-    await manager.run_migration_up()
+    # ``run_migration_up`` applies *every* pending migration. A restored backup
+    # can be older than this checkout, and upgrading it would both fail the
+    # round trip and leave the disposable copy changed, so exactly the step the
+    # drill removed is re-applied.
+    await manager.runner.run_one_up()
     after_up = await manager.get_current_version()
     return {
         "version_before": before,
