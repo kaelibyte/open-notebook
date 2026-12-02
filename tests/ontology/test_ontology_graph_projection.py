@@ -429,3 +429,74 @@ def test_a_label_is_cut_at_a_word_boundary():
     assert len(label) <= graph_module.MAX_LABEL + 1
     assert label.endswith("\u2026")
     assert "shall wi\u2026" not in label
+
+
+def test_a_negated_or_unresolved_condition_promotes_no_scope_edge():
+    payload = {
+        "edition": "ISO 1402:2019",
+        "test": {"method": METHOD},
+        "applies_to": [
+            {
+                "parameter": "material",
+                "operator": "not_eq",
+                "value": "urn:racn:material/epdm",
+            },
+            {
+                "parameter": "component",
+                "operator": "eq",
+                "value": "urn:racn:component/housing",
+                "resolved": False,
+            },
+            {
+                "parameter": "component",
+                "operator": "eq",
+                "value": "urn:racn:component/manifold",
+            },
+        ],
+    }
+    result = project(
+        _items(
+            ontology_assertion=[_assertion("hose", applies_to=payload["applies_to"])],
+            ontology_assertion_revision=[_revision("hose", "hose")],
+        )
+    )
+
+    # "does not apply to EPDM" is not an edge saying it applies to EPDM, and a
+    # condition the parser could not resolve states nothing at all.
+    assert _edges(result, "appliesToMaterial") == []
+    assert [edge.target for edge in _edges(result, "appliesToComponent")] == [
+        "urn:racn:component/manifold"
+    ]
+
+
+def test_the_hierarchy_counts_levels_below_the_roots():
+    from open_notebook.ontology.graph import _hierarchy
+
+    graph = project(
+        _items(
+            ontology_assertion=[
+                _assertion(
+                    "root",
+                    assertion_kind="ontology_axiom",
+                    subject="urn:racn:class/hose",
+                    predicate="http://www.w3.org/2000/01/rdf-schema#subClassOf",
+                    object_iri="urn:racn:class/tube",
+                    edition=None,
+                ),
+                _assertion(
+                    "leaf",
+                    assertion_kind="ontology_axiom",
+                    subject="urn:racn:class/coolant-hose",
+                    predicate="http://www.w3.org/2000/01/rdf-schema#subClassOf",
+                    object_iri="urn:racn:class/hose",
+                    edition=None,
+                ),
+            ]
+        )
+    )
+
+    shape = _hierarchy(graph.nodes, graph.edges)
+
+    # coolant-hose -> hose -> tube is two asserted levels below the root.
+    assert shape["roots"] == ["urn:racn:class/tube"]
+    assert shape["max_depth"] == 2

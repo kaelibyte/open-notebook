@@ -389,6 +389,7 @@ export function OntologyGraphWorkbench({
                   <NodeDetails
                     projection={projection}
                     selected={selected}
+                    overlay={overlay.data ?? null}
                     onFocus={focusNode}
                   />
                   <OutcomeOverlay
@@ -456,6 +457,13 @@ function GraphControls({
     event.preventDefault()
     onParamsChange({ ...params, query: lensDraft.trim() })
   }
+  // A focus names a node of one view: the schema view's classes exist in no
+  // instance mode and an instance node exists in no schema. Keeping the focus
+  // across a mode change would ask the server for a node the new view cannot
+  // hold, so the mode change clears it instead.
+  const onModeChange = (mode: GraphMode) => {
+    onParamsChange({ ...params, mode, focus: null })
+  }
   return (
     <Card>
       <CardHeader className="gap-2">
@@ -473,7 +481,7 @@ function GraphControls({
               type="button"
               aria-pressed={params.mode === mode}
               data-active={params.mode === mode}
-              onClick={() => onParamsChange({ ...params, mode })}
+              onClick={() => onModeChange(mode)}
               className="rounded-full border border-line px-3 py-1 text-xs font-medium transition-colors data-[active=true]:border-action data-[active=true]:bg-action-tint"
             >
               {t(modeTranslation(mode))}
@@ -555,6 +563,12 @@ export function GraphCanvas({
 }) {
   const { t } = useTranslation()
   const [active, setActive] = useState<string | null>(selected)
+  // The node the Tab key lands on. Without a selection the first node is the
+  // entry point, so a keyboard reader can reach the canvas at all; once a
+  // node is selected, that node is the entry point. A stale id (a node the
+  // new projection no longer holds) falls back the same way.
+  const firstNode = layout?.nodes[0]?.node.id ?? null
+  const entry = active && layout?.nodes.some((item) => item.node.id === active) ? active : firstNode
   // The parent's selection changes when a node is re-focused from elsewhere:
   // the keyboard position follows it, adjusted during the render that sees the
   // new value rather than in a second render triggered by an effect.
@@ -653,11 +667,21 @@ export function GraphCanvas({
                     {shortLabel(item.node.label)}
                   </text>
                 )}
+                {outcomeOf(overlay, item.node) && (
+                  <text
+                    y={-item.radius - 4}
+                    textAnchor="middle"
+                    className="fill-foreground text-[9px] font-medium"
+                    aria-hidden="true"
+                  >
+                    {outcomeBadge(outcomeOf(overlay, item.node) as ApplicabilityOutcome)}
+                  </text>
+                )}
                 <circle r={Math.max(item.radius + 10, 18)} fill="transparent" className="pointer-events-none" />
                 <foreignObject x={-80} y={-item.radius - 10} width={160} height={item.radius * 2 + 20}>
                   <button
                     type="button"
-                    tabIndex={item.node.id === active ? 0 : -1}
+                    tabIndex={item.node.id === entry ? 0 : -1}
                     aria-label={accessibleName(t, item.node, outcomeOf(overlay, item.node))}
                     aria-pressed={item.node.id === active}
                     data-node={item.node.id}
@@ -691,6 +715,20 @@ export function accessibleName(
   if (node.candidate) parts.push(t('graph.candidate'))
   if (node.superseded) parts.push(t('graph.superseded'))
   return parts.join(' · ')
+}
+
+/** The short marker an outcome is painted with on the canvas. */
+export function outcomeBadge(outcome: ApplicabilityOutcome): string {
+  switch (outcome) {
+    case 'Applies':
+      return '\u2713'
+    case 'Conditional':
+      return '?'
+    case 'Excluded':
+      return '\u00d7'
+    default:
+      return '\u2013'
+  }
 }
 
 function shortLabel(label: string): string {
@@ -727,10 +765,12 @@ function Legend({ projection }: { projection: GraphProjection }) {
 function NodeDetails({
   projection,
   selected,
+  overlay,
   onFocus,
 }: {
   projection: GraphProjection
   selected: string | null
+  overlay: GraphApplicabilityView | null
   onFocus: (nodeId: string) => void
 }) {
   const { t } = useTranslation()
@@ -758,6 +798,11 @@ function NodeDetails({
           {node.editions.map((edition) => (
             <Badge key={edition} variant="secondary">{edition}</Badge>
           ))}
+          {outcomeOf(overlay, node) && (
+            <Badge variant="outline" className="border-action text-action">
+              {t(`requirements.outcomes.${outcomeOf(overlay, node)}`)}
+            </Badge>
+          )}
         </div>
       </CardHeader>
       <CardContent className="space-y-3 pt-0">

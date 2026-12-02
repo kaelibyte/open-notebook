@@ -57,7 +57,7 @@ export interface GraphLayout {
   reduced: boolean
 }
 
-/** Above this many nodes the canvas draws dots and howers labels. */
+/** Above this many nodes the canvas draws dots and hides most labels. */
 export const REDUCED_DETAIL_NODES = 600
 
 /** How many rings the focus view uses; neighbours are spread across them. */
@@ -91,6 +91,32 @@ export function wirePath(from: LayoutPoint, to: LayoutPoint, bow = 0.12): string
   const controlX = midX - dy * bow
   const controlY = midY + dx * bow
   return `M ${from.x.toFixed(1)} ${from.y.toFixed(1)} Q ${controlX.toFixed(1)} ${controlY.toFixed(1)} ${to.x.toFixed(1)} ${to.y.toFixed(1)}`
+}
+
+/**
+ * The viewport a layout needs: every drawn node and its label, with a margin,
+ * shifted into positive coordinates. The fixed sizes a layout starts from are
+ * only a frame — a wide city of nodes grows it, so nothing is ever clipped out
+ * of the SVG's viewBox.
+ */
+export function fitLayout(
+  layout: Omit<GraphLayout, 'width' | 'height'>,
+  margin = 96,
+): GraphLayout {
+  if (layout.nodes.length === 0) {
+    return { ...layout, width: 760, height: 560 }
+  }
+  const minX = Math.min(...layout.nodes.map((node) => node.x - node.radius - margin - 60))
+  const maxX = Math.max(...layout.nodes.map((node) => node.x + node.radius + margin + 60))
+  const minY = Math.min(...layout.nodes.map((node) => node.y - node.radius - margin - 12))
+  const maxY = Math.max(...layout.nodes.map((node) => node.y + node.radius + margin + 12))
+  return {
+    ...layout,
+    width: Math.max(760, Math.round(maxX - minX)),
+    height: Math.max(560, Math.round(maxY - minY)),
+    nodes: layout.nodes.map((node) => ({ ...node, x: node.x - minX, y: node.y - minY })),
+    centre: layout.centre ? { x: layout.centre.x - minX, y: layout.centre.y - minY } : null,
+  }
 }
 
 function groupsOf(projection: GraphProjection): GraphGroup[] {
@@ -177,15 +203,13 @@ export function radialLayout(projection: GraphProjection, centre: string | null)
     })
     angle += share
   }
-  return {
-    width,
-    height,
+  return fitLayout({
     nodes: centreNode ? layoutNodes : [...layoutNodes].sort(byId),
     edges: wireEdges(projection, layoutNodes),
     groups: layoutGroups,
     centre: centreNode ? middle : null,
     reduced: projection.nodes.length > REDUCED_DETAIL_NODES,
-  }
+  })
 }
 
 function wireEdges(projection: GraphProjection, placed: LayoutNode[]): LayoutEdge[] {
@@ -239,7 +263,8 @@ export function hierarchyLayout(projection: GraphProjection): GraphLayout {
     const column = depth.get(node.id) ?? 0
     columns.set(column, [...(columns.get(column) ?? []), node])
   }
-  const width = 280 + Math.max(columns.size - 1, 0) * 230
+  // The frame the columns are laid into; ``fitLayout`` grows it to contain
+  // every label.
   const tallest = Math.max(...[...columns.values()].map((column) => column.length), 1)
   const height = 120 + (tallest - 1) * 64
   const placed: LayoutNode[] = []
@@ -256,15 +281,13 @@ export function hierarchyLayout(projection: GraphProjection): GraphLayout {
       })
     })
   }
-  return {
-    width,
-    height,
+  return fitLayout({
     nodes: placed.sort(byId),
     edges: wireEdges(projection, placed),
     groups: [],
     centre: null,
     reduced: projection.nodes.length > REDUCED_DETAIL_NODES,
-  }
+  })
 }
 
 /**
@@ -282,9 +305,6 @@ export function clusterLayout(projection: GraphProjection): GraphLayout {
   const columns = Math.max(Math.min(kinds.length, 4), 1)
   const cellWidth = 300
   const cellHeight = 230
-  const rows = Math.ceil(kinds.length / columns) || 1
-  const width = columns * cellWidth
-  const height = rows * cellHeight
   const placed: LayoutNode[] = []
   kinds.forEach((kind, index) => {
     const originX = (index % columns) * cellWidth + cellWidth / 2
@@ -303,15 +323,13 @@ export function clusterLayout(projection: GraphProjection): GraphLayout {
       })
     })
   })
-  return {
-    width,
-    height,
+  return fitLayout({
     nodes: placed.sort(byId),
     edges: wireEdges(projection, placed),
     groups: [],
     centre: null,
     reduced: projection.nodes.length > REDUCED_DETAIL_NODES,
-  }
+  })
 }
 
 /** Which arrangement one view asks for. */

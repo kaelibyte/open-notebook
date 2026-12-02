@@ -679,18 +679,32 @@ def _unique(values: Iterable[str]) -> list[str]:
     return ordered
 
 
+#: Operators that state a requirement applies *to* a value. A negated
+#: operator states the opposite, and promoting it would draw the requirement
+#: as applying to something it explicitly excludes.
+_POSITIVE_OPERATORS = frozenset({"eq", "in", "contains"})
+
+
 def _scope_identifiers(payload: Mapping[str, Any], parameter: str) -> list[str]:
     """The identifiers one stated applicability condition names.
 
     A condition states a component or a material by its identifier; a
     condition on a measured parameter (``DN16``, ``2 bar``) names no record,
-    so it yields nothing and the parameter stays a value, never a node.
+    so it yields nothing and the parameter stays a value, never a node. Only a
+    condition that was read and states a positive operator promotes an edge:
+    ``not_eq`` says the requirement does *not* apply to the value, and a
+    condition the parser could not resolve says nothing at all.
     """
     found: list[str] = []
     for entry in payload.get("applies_to") or ():
         if not isinstance(entry, Mapping):
             continue
         if str(entry.get("parameter") or "") != parameter:
+            continue
+        if entry.get("resolved") is False:
+            continue
+        operator = str(entry.get("operator") or "eq").strip().lower()
+        if operator not in _POSITIVE_OPERATORS:
             continue
         for identifier in _identifiers(entry.get("value")):
             if ":" in identifier or "/" in identifier:
@@ -1100,16 +1114,21 @@ def _edge_id(rel: str, source: str, target: str) -> str:
 
 
 def _hierarchy(nodes: Mapping[str, _Node], edges: Sequence[_Edge]) -> dict[str, Any]:
-    """The asserted hierarchy's shape: roots, orphans, multi-parents, depth."""
+    """The asserted hierarchy's shape: roots, orphans, multi-parents, depth.
+
+    A ``subClassOf`` edge is drawn from the subclass to its superclass, so the
+    edge's target is a parent and its source a child. ``max_depth`` counts the
+    asserted levels from the top: a root's own subclass is one level below it.
+    """
     parents: dict[str, set[str]] = {}
     children: dict[str, set[str]] = {}
     for edge in edges:
         if edge.rel != "subClassOf":
             continue
-        children.setdefault(edge.source, set()).add(edge.target)
-        parents.setdefault(edge.target, set()).add(edge.source)
+        parents.setdefault(edge.source, set()).add(edge.target)
+        children.setdefault(edge.target, set()).add(edge.source)
     classes = [node.id for node in nodes.values() if node.kind == "class"]
-    roots = sorted(item for item in classes if item in parents and item not in children)
+    roots = sorted(item for item in classes if item in children and item not in parents)
     orphans = sorted(
         item for item in classes if item not in parents and item not in children
     )
@@ -1401,6 +1420,56 @@ async def graph(
     }
 
 
+async def _scoped_matrix(scope: Any, matrix_id: str) -> dict[str, Any]:
+    """One recorded matrix readable in this scope, whatever snapshot it pinned.
+
+    The corpus' matrices are listed by its own rows and filtered here: the
+    caller's notebooks must include every notebook the matrix was evaluated
+    in, and the evidence it cited must still resolve. A matrix whose snapshot
+    is no longer active is *not* refused here — the caller reports it as
+    ``stale`` instead, because a decision recorded under an earlier snapshot
+    is history the graph is allowed to show as such.
+    """
+    from open_notebook.ontology import matrix as matrix_module
+
+    for row in await repository.matrix_rows(scope.corpus_id):
+        document = matrix_module._document(row.get("document"))
+        if (
+            str(document.get("matrix_id")) != matrix_id
+            and str(row.get("matrix_id")) != matrix_id
+        ):
+            continue
+        if not set(str(item) for item in document.get("scope") or []).issubset(
+            set(scope.notebooks)
+        ):
+            raise InvalidInputError(
+                "the matrix is no longer readable in this scope: the notebooks it "
+                "was evaluated in are outside the request"
+            )
+        live_sources = set(scope.sources)
+        live_assets = set(scope.assets)
+        for entry in document.get("evidence_registry") or ():
+            if not isinstance(entry, Mapping):
+                continue
+            for view in entry.get("evidence") or ():
+                if not isinstance(view, Mapping):
+                    continue
+                source = view.get("source")
+                asset = view.get("asset")
+                if source and str(source) not in live_sources:
+                    raise InvalidInputError(
+                        "the matrix is no longer readable in this scope: evidence it "
+                        "cited is no longer reachable"
+                    )
+                if asset and str(asset) not in live_assets:
+                    raise InvalidInputError(
+                        "the matrix is no longer readable in this scope: evidence it "
+                        "cited is no longer reachable"
+                    )
+        return {"matrix_id": matrix_id, **document}
+    raise NotFoundError(f"applicability matrix {matrix_id} not found")
+
+
 async def applicability_view(
     corpus_id: str,
     notebook_ids: Sequence[str] | None,
@@ -1410,15 +1479,16 @@ async def applicability_view(
 
     Nothing is re-evaluated: the rows are the matrix's own, so the graph
     paints what was decided and when. A matrix pinned to a snapshot that is
-    not the corpus' active one is read and flagged ``stale``, because its rows
-    still name real decisions — the overlay then says they are not in force.
+    not the corpus' active one is still read — its rows name real decisions,
+    and the overlay says they are not in force — as long as every notebook it
+    was evaluated in is in the caller's scope and every source and asset its
+    evidence cited still resolves live, which is the scope rule the matrix
+    read applies minus the snapshot check.
     """
-    from open_notebook.ontology import matrix as matrix_module
-
-    document = await matrix_module.get_matrix(corpus_id, notebook_ids, matrix_id)
     scope = await repository.resolve_scope(corpus_id, notebook_ids)
     corpus = await repository.get_corpus(scope.corpus_id)
     active = corpus.get("active_snapshot_id") or corpus.get("active_snapshot")
+    document = await _scoped_matrix(scope, matrix_id)
     snapshot_id = str(document.get("snapshot_id") or "")
     rows: dict[str, Any] = {}
     for row in document.get("rows") or ():
@@ -1447,6 +1517,40 @@ async def applicability_view(
         "outcome_counts": document.get("outcome_counts") or {},
         "rows": {name: rows[name] for name in sorted(rows)},
     }
+
+
+#: The page size the audit history is read with.
+_HISTORY_PAGE = 200
+#: How many pages the history read follows before it stops and says so.
+_HISTORY_MAX_PAGES = 50
+
+
+async def _history(corpus_id: str, notebook_ids: Sequence[str]) -> dict[str, Any]:
+    """Every page of the corpus' audit history, as one timeline.
+
+    ``snapshot_history`` pages the whole review, publication, supersession and
+    gap timeline, so a corpus can have far more events than snapshots. The
+    lineage needs every publication, and a chain that silently stopped at the
+    first page would label the active snapshot over a partial history, so the
+    pages are followed until the history reports no more.
+    """
+    from open_notebook.ontology import review as review_module
+
+    pages: list[dict[str, Any]] = []
+    offset = 0
+    while True:
+        page = await review_module.snapshot_history(
+            corpus_id, notebook_ids, limit=_HISTORY_PAGE, offset=offset
+        )
+        pages.append(page)
+        if not page.get("has_more") or page.get("next_offset") is None:
+            break
+        if len(pages) >= _HISTORY_MAX_PAGES:
+            break
+        offset = int(page["next_offset"])
+    first = pages[0]
+    first["events"] = [event for page in pages for event in page.get("events") or ()]
+    return first
 
 
 def _published_chain(history: Mapping[str, Any]) -> list[str]:
@@ -1560,8 +1664,6 @@ async def lineage(
     supersessions are listed beside the diffs because a superseded revision
     explains why a reading changed.
     """
-    from open_notebook.ontology import review as review_module
-
     scope = await repository.resolve_scope(corpus_id, notebook_ids)
     if not scope.sources:
         raise InvalidInputError(
@@ -1569,9 +1671,7 @@ async def lineage(
             "there is no lineage to read"
         )
     corpus, pinned = await _snapshot(scope.corpus_id, snapshot_id)
-    history = await review_module.snapshot_history(
-        scope.corpus_id, list(scope.notebooks), limit=200, offset=0
-    )
+    history = await _history(scope.corpus_id, list(scope.notebooks))
     chain = _published_chain(history)
     pinned_id = str(pinned.get("id") or pinned.get("key"))
     if pinned_id in chain:
