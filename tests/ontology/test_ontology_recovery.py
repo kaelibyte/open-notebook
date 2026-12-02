@@ -465,3 +465,21 @@ def test_verification_rejects_a_backup_that_recorded_an_omission(
     assert not result.ok
     problems = recovery.verify_backup(tmp_path / "backup")
     assert any("skipped symlink" in problem for problem in problems)
+
+
+def test_a_directory_symlink_is_reported_as_an_omission(tmp_path: Path) -> None:
+    """``os.walk`` hides a directory link in ``directories``; it must still count."""
+    paths = _layout(tmp_path)
+    real = paths["import_root"] / "real"
+    real.mkdir()
+    (real / "a.pdf").write_text("%PDF-1.4 a")
+    (paths["import_root"] / "linked").symlink_to(real, target_is_directory=True)
+    result = recovery.write_backup(tmp_path / "backup", _components(paths))
+    assert not result.ok
+    assert any("symbolic link" in problem for problem in result.problems)
+    entry = next(
+        item for item in result.manifest["components"] if item["name"] == "import_root"
+    )
+    assert entry["skipped_symlinks"] == ["linked"]
+    problems = recovery.verify_backup(tmp_path / "backup")
+    assert any("skipped symlink (linked)" in problem for problem in problems)

@@ -196,7 +196,17 @@ def _walk_tree_reporting(
     for current, directories, names in os.walk(
         root, followlinks=False, onerror=_on_error
     ):
-        directories.sort()
+        # ``os.walk`` lists a directory symlink under ``directories`` and does
+        # not descend into it, so it would otherwise be skipped without a
+        # trace. Each one is reported like a file symlink, then pruned.
+        kept: list[str] = []
+        for name in sorted(directories):
+            entry = Path(current) / name
+            if _is_symlink(entry):
+                skipped.append(entry.relative_to(root).as_posix())
+                continue
+            kept.append(name)
+        directories[:] = kept
         for name in sorted(names):
             path = Path(current) / name
             owner = _sqlite_owner(path)
@@ -224,6 +234,13 @@ def _walk_tree_reporting(
 #: SQLite sidecar suffixes, longest first so ``-shm``/``-wal`` are not parsed
 #: as part of the database name.
 _SQLITE_SUFFIXES = ("-journal", "-shm", "-wal")
+
+
+def _is_symlink(path: Path) -> bool:
+    try:
+        return stat.S_ISLNK(path.lstat().st_mode)
+    except OSError:
+        return False
 
 
 def _sqlite_owner(path: Path) -> Path | None:
