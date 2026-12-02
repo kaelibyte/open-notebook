@@ -227,3 +227,36 @@ def test_bad_rollout_inputs_are_reported(tmp_path: Path) -> None:
     path.write_text("not json")
     with pytest.raises(rollout.RolloutError):
         rollout.load_rollout_inputs(path)
+
+
+def test_an_unsupported_entry_blocks_release(tmp_path: Path) -> None:
+    """A held file the pipeline cannot read is not a "complete" stage.
+
+    Readiness used to ignore unsupported entries, so a stage containing one
+    could be released without anyone recording it.
+    """
+    root = tmp_path / "unsupported"
+    (root / "pilot").mkdir(parents=True)
+    (root / "pilot" / "good.pdf").write_text("%PDF-1.4 good")
+    (root / "pilot" / "notes.xyz").write_text("an unsupported format")
+    manifest = parse_manifest(
+        {
+            "corpus": "coolant",
+            "items": [
+                {"key": "pilot/good.pdf", "collection": "pilot"},
+                {"key": "pilot/notes.xyz", "collection": "pilot"},
+            ],
+        }
+    )
+    inventory = scan_inventory(root, manifest, verify_hashes=False)
+    report = rollout.rollout_report(
+        manifest=manifest,
+        assertions_by_stage={"pilot": [_assertion()]},
+        root=root,
+        inventory=inventory,
+    )
+    pilot = next(stage for stage in report["stages"] if stage["stage"] == "pilot")
+    assert pilot["inventory"]["counts"]["unsupported"] >= 1
+    assert pilot["inventory"]["complete"] is False
+    assert pilot["release_ready"] is False
+    assert report["next_stage"] == "pilot"

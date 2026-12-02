@@ -13,6 +13,7 @@ import hashlib
 import stat
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -237,3 +238,67 @@ def test_preflight_matches_the_archived_build(verified: dict[str, object]) -> No
     assert result["status"] == replay.PASSED
     assert result["profile"] == "owl-rl"
     assert result["profile_matches"] is True
+
+
+def test_reasoning_batches_load_each_snapshots_axioms(
+    verified: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A replay that reasoned over assertions alone would drop the TBox.
+
+    ``semantic_review.review_commands`` loads each snapshot's assertions
+    together with the axioms; the replay has to do the same, or its closures
+    are not the ones the review compared.
+    """
+    recorded: list[list[dict[str, Any]]] = []
+    real = replay.run_batch
+
+    def spy(commands, settings, **kwargs):  # type: ignore[no-untyped-def]
+        recorded.append([dict(command) for command in commands])
+        return real(commands, settings, **kwargs)
+
+    monkeypatch.setattr(replay, "run_batch", spy)
+    report = replay.replay(
+        verified["archive"],  # type: ignore[arg-type]
+        verified["settings"],  # type: ignore[arg-type]
+        checker=verified["checker"],  # type: ignore[arg-type]
+    )
+    assert report.ok
+    # A reasoning batch is the one that ends in ``reason``; it must load its
+    # own snapshot's assertions and then the axioms. This build's ``load``
+    # takes one path per command.
+    reasoning: list[list[list[str]]] = [
+        [
+            [str(arg) for arg in command["args"]]  # type: ignore[attr-defined]
+            for command in batch
+            if command["command"] == "load"
+        ]
+        for batch in recorded
+        if any(command["command"] == "reason" for command in batch)
+        and all(command["command"] != "plan" for command in batch)
+    ]
+    assert reasoning
+    loaded = {loads[0][0]: loads for loads in reasoning}
+    assert set(loaded) == {"base.ttl", "candidate.ttl"}, loaded
+    for source, loads in loaded.items():
+        assert loads == [[source], ["schema.ttl"]], (source, loads)
+
+
+def test_a_damaged_archive_makes_the_cli_exit_nonzero(
+    verified: dict[str, object], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Release automation must see a failure, not an ``ok: false`` and exit 0."""
+    import subprocess
+    import sys as _sys
+
+    directory = verified["archive"]
+    assert isinstance(directory, Path)
+    (directory / "documents" / "candidate.ttl").write_text("tampered", encoding="utf-8")
+    script = STUBS.parents[1] / "scripts" / "ontology" / "replay.py"
+    completed = subprocess.run(
+        [_sys.executable, str(script), str(directory), "--skip-checks"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode != 0, completed.stdout
+    assert '"ok": false' in completed.stdout

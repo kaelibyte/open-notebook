@@ -75,11 +75,11 @@ def main() -> int:
             encoding="utf-8",
         )
     emit(document)
-    if not report.ok and report.supported:
-        # A failed check, or an unsupported one, is a nonzero exit: a replay
-        # that could not confirm the release must not look like a pass.
-        return 1
-    return 0
+    # Any result that is not a clean pass is a nonzero exit: a damaged archive,
+    # a failed check and an unmakeable check must never look like a pass to
+    # release automation. ``ok`` is true only when every check passed and the
+    # certificate verified; ``supported`` only says nothing *failed*.
+    return 0 if report.ok else 1
 
 
 if __name__ == "__main__":

@@ -54,12 +54,38 @@ def rollback(args: argparse.Namespace) -> int:
     return 0
 
 
+def _effective_live_url() -> str | None:
+    """The live database URL, however the deployment configures it.
+
+    ``SURREAL_URL`` is only the first choice: a deployment may set the legacy
+    ``SURREAL_ADDRESS``/``SURREAL_PORT`` pair, or nothing at all and rely on
+    the ``ws://localhost:8000/rpc`` default. Comparing the drill target with
+    ``SURREAL_URL`` alone would accept the live database as a "disposable"
+    target, so the resolved URL is read through the application's own
+    resolver.
+    """
+    from open_notebook.database.repository import get_database_url
+
+    try:
+        return get_database_url()
+    except Exception:  # noqa: BLE001 - an unresolvable URL is its own refusal
+        return None
+
+
 def migrations(args: argparse.Namespace) -> int:
-    problems = guarded_live_drill(
-        args.database_url,
-        args.live_url or os.getenv("SURREAL_URL"),
-        args.allow_live,
-    )
+    live = args.live_url or _effective_live_url()
+    if live is None:
+        emit(
+            {
+                "ok": False,
+                "problems": [
+                    "the live database URL could not be resolved; refusing to run "
+                    "a destructive drill without knowing what the live deployment is"
+                ],
+            }
+        )
+        return 2
+    problems = guarded_live_drill(args.database_url, live, args.allow_live)
     if problems:
         emit({"ok": False, "problems": problems})
         return 2

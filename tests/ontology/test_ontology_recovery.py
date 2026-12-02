@@ -162,7 +162,13 @@ def test_feature_disable_drops_nothing() -> None:
     )
 
 
-def test_a_rollback_publishes_an_earlier_snapshot() -> None:
+def test_a_rollback_stages_reviews_and_publishes_a_new_snapshot() -> None:
+    """The plan must be one the publish guard actually accepts.
+
+    ``publish_snapshot`` requires ``_snapshot_is_staged``, so re-publishing an
+    earlier snapshot is impossible. The plan has to stage a new snapshot from
+    the earlier one's records, review it, and publish that.
+    """
     plan = recovery.snapshot_rollback_plan(
         corpus_id="ontology_corpus:1",
         current_active="snapshot:new",
@@ -170,7 +176,13 @@ def test_a_rollback_publishes_an_earlier_snapshot() -> None:
     )
     assert plan["destructive"] is False
     assert plan["target"] == "snapshot:old"
-    assert any("publish" in step["action"].lower() for step in plan["steps"])
+    actions = [step["action"] for step in plan["steps"]]
+    assert any("stage a new snapshot" in action for action in actions)
+    assert any("reviews" in action for action in actions)
+    assert any("publish" in action.lower() for action in actions)
+    # It must never tell an operator to re-publish the old snapshot.
+    assert not any("re-publish" in step["action"].lower() for step in plan["steps"])
+    assert "never re-publishes" in plan["note"]
     assert any("never deletes" in plan["note"] for step in [plan])
 
 
@@ -193,3 +205,30 @@ def test_a_migration_drill_accepts_a_disposable_copy() -> None:
 def test_a_migration_drill_needs_a_target() -> None:
     ok, _reason = recovery.disposable_target(settings_url=None, live_url=None)
     assert ok is False
+
+
+def test_a_missing_configuration_component_is_always_required(tmp_path: Path) -> None:
+    """An empty configuration list still yields a required, failing entry."""
+    components = recovery.build_components(
+        import_root=None,
+        data_volume=None,
+        configuration=[],
+        verifier_assets=None,
+    )
+    names = [component.name for component in components]
+    assert "configuration" in names
+    configuration = next(c for c in components if c.name == "configuration")
+    assert configuration.required is True
+    assert configuration.path is None
+
+
+def test_a_backup_never_loses_the_executable_bit(tmp_path: Path) -> None:
+    """A restored verifier must still be executable."""
+    import stat
+
+    paths = _layout(tmp_path)
+    verifier = paths["verifier_assets"] / "open-ontologies"
+    verifier.chmod(0o755)
+    recovery.write_backup(tmp_path / "backup", _components(paths))
+    restored = tmp_path / "backup" / "verifier_assets" / "open-ontologies"
+    assert restored.stat().st_mode & stat.S_IXUSR

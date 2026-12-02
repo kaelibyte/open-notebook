@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -53,16 +54,25 @@ def create(args: argparse.Namespace) -> int:
     apply_env(values)
     problems = []
 
-    dump_dir = output / "database"
+    # The database is dumped into a staging directory *outside* the backup:
+    # ``write_backup`` owns the backup directory and refuses a non-empty one,
+    # so creating ``output/database`` first would make every documented
+    # invocation fail. The staged dump is removed afterwards.
+    staging: tempfile.TemporaryDirectory[str] | None = None
+    dump_source: Path | None = None
     if args.dump_file:
-        dump_dir.mkdir(parents=True, exist_ok=True)
         source = Path(args.dump_file).expanduser()
         if not source.is_file():
             print(f"ERROR: database dump is missing: {source}", file=sys.stderr)
             return 1
-        (dump_dir / source.name).write_bytes(source.read_bytes())
+        staging = tempfile.TemporaryDirectory(prefix="ontology-dump-")
+        dump_source = Path(staging.name) / "database"
+        dump_source.mkdir()
+        (dump_source / source.name).write_bytes(source.read_bytes())
     elif args.dump_command:
-        dump_dir.mkdir(parents=True, exist_ok=True)
+        staging = tempfile.TemporaryDirectory(prefix="ontology-dump-")
+        dump_source = Path(staging.name) / "database"
+        dump_source.mkdir()
         command = surreal_dump_command(
             command=args.dump_command,
             namespace=str(values.get("SURREAL_NAMESPACE", "open_notebook")),
@@ -87,13 +97,26 @@ def create(args: argparse.Namespace) -> int:
     database_component = next(
         component for component in components if component.name == "database"
     )
-    database_component.path = dump_dir if args.dump_file or args.dump_command else None
+    database_component.path = dump_source
 
-    result = recovery.write_backup(
-        output,
-        components,
-        deployment=_deployment(args.env, args) if args.env else {},
-    )
+    try:
+        result = recovery.write_backup(
+            output,
+            components,
+            deployment=_deployment(args.env, args) if args.env else {},
+        )
+    except recovery.RecoveryError as exc:
+        emit(
+            {
+                "directory": str(output),
+                "problems": [str(exc), *problems],
+                "ok": False,
+            }
+        )
+        return 1
+    finally:
+        if staging is not None:
+            staging.cleanup()
     problems.extend(result.problems)
     report = {
         "directory": str(output),

@@ -145,6 +145,10 @@ def _copy_tree(source: Path, destination: Path) -> list[BackupMember]:
         target = destination / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, target)
+        # A restored verifier that lost its executable bit is not a usable
+        # verifier, and the deployment mounts it as an executable. Permission
+        # bits are not part of a digest, so they are preserved explicitly.
+        shutil.copymode(path, target)
         members.append(
             BackupMember(
                 relative=relative,
@@ -202,6 +206,12 @@ def build_components(
             note="the pinned Open Ontologies executables and their lock",
         ),
     ]
+    if not configuration:
+        # Configuration is a required component. An empty list must still
+        # produce it, as a required entry with no source, so ``write_backup``
+        # and ``verify_backup`` both report it missing instead of the backup
+        # silently covering four of five components.
+        components.append(Component("configuration", KIND_FILE, None, required=True))
     for path in configuration:
         components.append(Component("configuration", KIND_FILE, path, required=True))
     if encryption_key_path is not None:
@@ -456,18 +466,23 @@ def feature_disable_plan(
 def snapshot_rollback_plan(
     *, corpus_id: str, current_active: str | None, target: str | None
 ) -> dict[str, Any]:
-    """The steps that move a corpus back to an earlier published snapshot.
+    """The steps that return a corpus to the content of an earlier snapshot.
 
-    A rollback is a *publication*, not an edit: it points the corpus at a
-    snapshot that was already reviewed and published, so the history keeps the
-    record of the move and a later publish still reasons over the right
-    baseline. It never mutates the snapshot it leaves.
+    A rollback is **not** a re-publish. ``repository.publish_snapshot`` guards
+    on ``_snapshot_is_staged``: only a snapshot whose status is still ``staged``
+    for this corpus and scope may be published, and a snapshot that was
+    published or superseded is neither. Posting the publish route for the old
+    snapshot therefore fails with ``snapshot_not_staged`` and changes nothing.
+
+    The supported procedure is to stage a new snapshot that carries the older
+    snapshot's records, review it, and publish that: the move is then a normal
+    publication, the history records it, and nothing is mutated or deleted.
     """
     steps = [
         {
             "action": f"record the corpus's current active snapshot for {corpus_id}",
             "effect": f"the rollback is reversible while {current_active} is still "
-            "published",
+            "recorded; no snapshot record is deleted",
         },
     ]
     if target is None:
@@ -482,15 +497,27 @@ def snapshot_rollback_plan(
         steps.extend(
             [
                 {
-                    "action": f"re-publish snapshot {target} through "
+                    "action": f"stage a new snapshot whose records are those of "
+                    f"{target}",
+                    "effect": "the corpus gets a fresh staged snapshot; the earlier "
+                    "snapshot is read, never moved or edited",
+                },
+                {
+                    "action": "review the staged snapshot with "
+                    "POST /api/ontology/reviews and an operator credential",
+                    "effect": "the rollback is reviewed like any other publication, "
+                    "and the review is bound to the new export digests",
+                },
+                {
+                    "action": "publish the staged snapshot with "
                     "POST /api/ontology/snapshots/{id}/publish",
-                    "effect": "the corpus' active pointer moves to a snapshot that "
-                    "was already reviewed; a recorded publication and supersession "
-                    "event is appended",
+                    "effect": "the publish guard accepts it because it is staged; "
+                    "the corpus' active pointer moves and the publication and "
+                    "supersession are appended to the history",
                 },
                 {
                     "action": "confirm GET /api/ontology/snapshots/{id} reports the "
-                    "older snapshot active and the newer one superseded",
+                    "new snapshot active and the previous one superseded",
                     "effect": "the move is visible in the history",
                 },
             ]
@@ -502,9 +529,10 @@ def snapshot_rollback_plan(
         "steps": steps,
         "destructive": False,
         "note": (
-            "Rolling back to an earlier snapshot never deletes a snapshot. The "
-            "superseded snapshot stays readable and its records keep the export "
-            "digests their review was approved under."
+            "Rolling back never deletes a snapshot, and it never re-publishes a "
+            "published one: the publish route only accepts a staged snapshot. "
+            "The superseded snapshot stays readable and its records keep the "
+            "export digests their review was approved under."
         ),
     }
 

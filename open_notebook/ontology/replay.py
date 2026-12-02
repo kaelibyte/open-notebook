@@ -280,6 +280,12 @@ def replay_checks(
             "shacl",
         )
     )
+    # Each reasoning batch loads its own snapshot's assertions together with
+    # the ontology axioms, exactly as the review does: reasoning over the
+    # assertions alone would drop the TBox and produce a closure that is not
+    # the one the review compared. The archive carries the export's merged
+    # ``schema.ttl`` (baseline and candidate axioms), which is the document the
+    # stored export digests cover.
     for name, source in (
         ("base_reasoning", "base.ttl"),
         ("candidate_reasoning", "candidate.ttl"),
@@ -288,7 +294,11 @@ def replay_checks(
             run(
                 name,
                 [
+                    # This build's ``load`` takes one path, so the axioms are
+                    # loaded in their own command before reasoning, which is
+                    # how ``semantic_review.review_commands`` stages them.
                     {"command": "load", "args": [source]},
+                    {"command": "load", "args": ["schema.ttl"]},
                     {"command": "reason", "args": ["--profile", PROFILE]},
                 ],
                 _reasoning_verdict,

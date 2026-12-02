@@ -197,7 +197,12 @@ def reconcile(
             ),
             key=lambda entry: entry["key"],
         ),
-        "complete": not missing and not unresolved,
+        # A stage is reconciled only when nothing about it is unexplained.
+        # An unsupported file is a held item the pipeline cannot read, so it
+        # blocks the stage exactly like a missing or unresolved entry: the
+        # release decision needs a human to record it, not to inherit a
+        # predicate that quietly calls it complete.
+        "complete": not missing and not unresolved and not unsupported,
         "fully_supported": counts.get(MATCHED, 0) == len(inventory.items),
     }
 

@@ -106,8 +106,8 @@ def guarded_live_drill(
         return ["the drill needs a database URL (SURREAL_URL) to run against"]
     if live_url and target_url == live_url:
         return [
-            "the drill target is the live SURREAL_URL; point it at a restored "
-            "disposable copy, or pass --allow-live to migrate the live "
+            "the drill target resolves to the live database; point it at a "
+            "restored disposable copy, or pass --allow-live to migrate the live "
             "deployment down and back up on purpose",
         ]
     return []

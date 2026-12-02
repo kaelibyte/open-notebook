@@ -110,9 +110,14 @@ python scripts/ontology/recovery.py rollback \
   --target snapshot:older
 ```
 
-A rollback is a *publication* of an earlier snapshot, recorded in the history,
-never a deletion. The superseded snapshot stays readable with the export
-digests its review was approved under.
+A rollback is a *publication*, never a deletion and never a re-publish: the
+publish route only accepts a snapshot that is still `staged`
+(`repository._snapshot_is_staged`), so posting it for a snapshot that was
+already published fails with `snapshot_not_staged` and changes nothing. The
+supported procedure is to stage a new snapshot carrying the earlier one's
+records, review it, and publish that. The command above prints those steps.
+Every snapshot stays readable with the export digests its review was approved
+under.
 
 ## Part 2 — Release in reviewed stages
 
@@ -312,7 +317,7 @@ Copy this into the release record and initial every line.
 - [ ] A backup written with `backup.py create` verifies with `backup.py verify` after a restore.
 - [ ] The migration drill ran on a disposable restored copy, and every version matched.
 - [ ] `recovery.py feature-off` was rehearsed; the operator knows it drops nothing.
-- [ ] `recovery.py rollback` was rehearsed to an earlier published snapshot.
+- [ ] `recovery.py rollback` was rehearsed: stage from the earlier snapshot, review, publish.
 - [ ] The verifier digest on the deployment matches `deploy/ontology/verifier.lock`.
 - [ ] The model provider and model identifiers used for acceptance are recorded.
 
