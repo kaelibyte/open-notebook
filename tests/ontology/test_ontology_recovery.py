@@ -457,7 +457,9 @@ def test_verification_rejects_a_backup_that_recorded_an_omission(
 ) -> None:
     """A backup creation knows what it left out; verification must agree."""
     paths = _layout(tmp_path)
-    (paths["import_root"] / "linked.pdf").symlink_to(paths["import_root"] / "a-real.pdf")
+    (paths["import_root"] / "linked.pdf").symlink_to(
+        paths["import_root"] / "a-real.pdf"
+    )
     (paths["import_root"] / "a-real.pdf").write_text("%PDF-1.4 real")
     result = recovery.write_backup(tmp_path / "backup", _components(paths))
     assert not result.ok
