@@ -82,6 +82,8 @@ Startup logs one warning listing the failing check IDs when the mode is enabled 
 | Snapshot is not staged, is empty or states no claim, or its scope is not the one the review names | `400` |
 | Snapshot is missing | `404` |
 | Two decisions race on one review version, the corpus pointer moved, or the binding generation changed | `409` |
+| A review preflight names a version that is no longer current | `409` with `kind: "review_stale"` |
+| An evidence id, or the file behind it, is outside the caller's live scope, or the original changed since the evidence was read | `404` from the evidence routes (`/view` and `/asset`); `/view` answers `200` with `render.mode: "unavailable"` and the reason when the record is readable but its file is not |
 | The review cannot be approved or the publication is refused: a required check is incomplete, a conclusion or assertion was not acknowledged, or the approved binding changed | `409` with the gate problems |
 
 ## Model policy: strict-local and hosted-enabled
@@ -558,6 +560,13 @@ corpus become `superseded` and must be reviewed again.
   — whether a published revision's evidence is still reachable. It is not once
   the snapshot is no longer active, the revision is superseded, the binding
   generation changed, or the cited source left the caller's notebooks.
+- `POST /api/ontology/reviews/preflight` with `snapshot_id`, `notebook_ids` and
+  optionally `expected_version` — whether the caller may review this snapshot
+  now, and the version it would decide against. It writes nothing. When the
+  version it names is not the current one it answers `409` with
+  `kind: "review_stale"`, which is the same answer a review whose
+  compare-and-set lost gets, so the queue turns a reviewer away before they
+  acknowledge anything. The operator queue in the UI reads it first.
 
 ## Applicability and conflicts
 
@@ -635,6 +644,93 @@ edition's conditions.
 answers: they say which value, edition or clause to collect next. The matrix
 never resolves an applicability question by preference, and it is not a
 compliance opinion.
+
+## The Requirements workspace and the exact evidence viewer
+
+Both are UI of step [#24](https://github.com/kaelibyte/open-notebook/issues/24)
+over the API this page documents. Nothing in them widens a scope: what a
+reader chooses, and what the server pinned, is what is read.
+
+### Turning it on
+
+The Ask and Search page offers **Requirements mode (ontology)** when the page
+is opened with `?mode=requirements`, or from its own switch. With the mode off,
+the page is the Ask and Search page it has always been and no ontology route
+is called. With it on, the page states the **corpus** (mandatory) and
+optionally a **snapshot** (the corpus' active published one otherwise), and a
+third tab, **Requirements**, reads an applicability matrix:
+
+- **The application profile.** `drawing` and `revision` are mandatory, and so
+  is at least one notebook: the workspace refuses to evaluate without them and
+  the API refuses an empty scope too. Material, pressure, temperature, nominal
+  size and the editions invoked are optional. An empty field is omitted, not
+  sent as an empty string; `unknown` and `undetermined` are sent as written,
+  because they are different absences.
+- **The matrix.** Every row states one of the four outcomes — **Applies**,
+  **Conditional**, **Excluded**, **Undetermined** — as text, not as a colour,
+  with the reasons behind it, the requirement's edition, its acceptance method
+  and criteria, and its exact locators. The chips filter by outcome and are
+  buttons with `aria-pressed`. A matrix names the snapshot it was evaluated
+  against and that snapshot's review version, so a reader sees which edition
+  of the corpus a row governs under.
+- **Conflicts and gaps.** The rows carry the reasons a requirement cannot be
+  decided yet, and the matrix lists the corpus' open inputs (missing editions,
+  unresolved references) beneath it.
+- **The operator review queue.** It reads one snapshot's review state and the
+  open inputs, and offers **Approve** and **Reject** with a rationale (a
+  rejection needs one). Every decision carries the review version the queue
+  read. When that version has moved — another operator decided first — the
+  queue shows that as its own state: the `409`, the newer version and state,
+  and a reload, never as a generic failure.
+
+  The queue's Approve and Reject controls are shown, and stated as unavailable, when
+  the deployment requires the separate operator credential before a review can be recorded.
+
+### Opening the exact evidence
+
+A citation in an ontology answer is `[ontology_evidence:…]` (or the long form
+`[evidence:ontology_evidence:…]`). Clicking one, or a row's evidence button,
+opens **`GET /api/ontology/evidence/{id}/view`** with the same corpus,
+notebooks and pinned snapshot the answer or matrix was read under. The view is
+the record's structured locator, its statement, its source and its file
+digest, plus how the browser opens it:
+
+- **A PDF** opens at the recorded page, with the served asset as its URL and a
+  `#page=` link. The page is checked against the document's own page count
+  first, so a citation can never open past the end of the file; when it does,
+  the view says so and offers no page link. A recorded bounding box is page
+  coordinates on the cited page (`coordinate_system: page_points`); the page's
+  own size is not recorded with it, so the viewer states the box by the
+  document's measure instead of drawing an overlay it could not place.
+- **An Office document** has no viewer here, so the view gives its structural
+  position — page (when the PDF derivative has one), clause, table, row and
+  column — and reports that no page is shown. A page link exists only when a
+  PDF generated locally from the document sits beside it in the import root
+  (`…/annex.docx` and `…/annex.pdf`); nothing is converted on demand. That
+  derivative is served by
+  `GET /api/ontology/evidence/{id}/derivative` under the same scope.
+- **A citation with no locator field** is reported as incomplete and names the
+  field the extraction never read. Nothing is inferred from the quote.
+- **A source deleted, unlinked or replaced since the citation was given** is
+  reported as unavailable, with the server's reason, and nothing is shown.
+
+The two file routes (`/asset` and `/derivative`) are opened by the browser's own PDF
+viewer, which sends no `Authorization` header. The app's session is kept in the request
+header only — the app password is never accepted in a query parameter, so it cannot reach
+a log, a proxy or a history entry. `/view` always returns the readable locator, the
+record and the structural position, so a citation whose file the browser cannot fetch
+still names exactly where it was read from. Serving that file in the frame needs a
+session the browser can present to a plain navigation; that is not part of this step.
+
+Record-level citations (`[source:…]`) keep their existing behaviour: they open
+the record, not a page.
+
+### What the workspace does not do
+
+It does not approve, publish or edit anything on its own: the queue records a
+review decision, and publication stays with
+`POST /api/ontology/snapshots/{id}/publish`. It does not search notes or
+ordinary Sources; ontology mode reads published evidence only.
 
 ### What is not covered yet
 

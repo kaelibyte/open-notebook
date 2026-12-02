@@ -14,7 +14,8 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { Search, ChevronDown, AlertCircle, Settings, Save, MessageCircleQuestion } from 'lucide-react'
+import { Search, ChevronDown, AlertCircle, Settings, Save, MessageCircleQuestion, ClipboardList } from 'lucide-react'
+import { toast } from 'sonner'
 import { useSearch } from '@/lib/hooks/use-search'
 import { useAsk } from '@/lib/hooks/use-ask'
 import { useModelDefaults, useModels } from '@/lib/hooks/use-models'
@@ -24,6 +25,38 @@ import { StreamingResponse } from '@/components/search/StreamingResponse'
 import { AdvancedModelsDialog } from '@/components/search/AdvancedModelsDialog'
 import { SaveToNotebooksDialog } from '@/components/search/SaveToNotebooksDialog'
 import { NotebookScopeSelector } from '@/components/search/NotebookScopeSelector'
+import { RequirementsWorkspace } from '@/components/ontology/RequirementsWorkspace'
+import { ReviewQueue } from '@/components/ontology/ReviewQueue'
+
+type SearchTab = 'ask' | 'search' | 'requirements'
+
+/**
+ * The tab a URL names. Requirements mode is opt-in per visit: without the
+ * parameter — or with the ontology feature off on the deployment — the page is
+ * exactly the Ask and Search page it has always been.
+ */
+export function tabFromSearchParams(params: { get(name: string): string | null } | null): SearchTab {
+  const rawMode = params?.get('mode')
+  if (rawMode === 'requirements') return 'requirements'
+  return rawMode === 'search' ? 'search' : 'ask'
+}
+
+/**
+ * Whether the Ask controls may run.
+ *
+ * Keyword and graph retrieval in ontology mode need no embedding model, so
+ * Requirements mode with a named corpus can ask without one; the ordinary Ask
+ * still requires an embedding model, and Requirements mode with no corpus
+ * cannot ask at all (it would be sent as an ordinary question).
+ */
+export function askAvailability(
+  hasEmbeddingModel: boolean,
+  requirementsEnabled: boolean,
+  corpusId: string,
+): boolean {
+  const asksFromOntology = requirementsEnabled && Boolean(corpusId.trim())
+  return hasEmbeddingModel || asksFromOntology
+}
 
 export default function SearchPage() {
   const { t } = useTranslation()
@@ -33,10 +66,16 @@ export default function SearchPage() {
   const rawMode = searchParams?.get('mode')
   const urlMode = rawMode === 'search' ? 'search' : 'ask'
 
+  // Ontology mode (#24) is an explicit opt-in on the page: the corpus it reads
+  // is stated, never inferred from the notebooks, and the feature is on only
+  // when the deployment registered the routes.
+  const [requirementsEnabled, setRequirementsEnabled] = useState(rawMode === 'requirements')
+  const [corpusId, setCorpusId] = useState(searchParams?.get('corpus') ?? '')
+  const [reviewSnapshot, setReviewSnapshot] = useState(searchParams?.get('snapshot') ?? '')
+  const [matrixId, setMatrixId] = useState<string | null>(searchParams?.get('matrix'))
+
   // Tab state (controlled)
-  const [activeTab, setActiveTab] = useState<'ask' | 'search'>(
-    urlMode === 'search' ? 'search' : 'ask'
-  )
+  const [activeTab, setActiveTab] = useState<SearchTab>(() => tabFromSearchParams(searchParams))
 
   // Search state
   const [searchQuery, setSearchQuery] = useState(urlMode === 'search' ? urlQuery : '')
@@ -81,6 +120,7 @@ export default function SearchPage() {
   }
 
   const hasEmbeddingModel = !!modelDefaults?.default_embedding_model
+  const canAsk = askAvailability(hasEmbeddingModel, requirementsEnabled, corpusId)
 
   // Ask runs on the tools model; like the backend, fall back to the chat model when none is set
   const defaultAskModel = modelDefaults?.default_tools_model || modelDefaults?.default_chat_model || ''
@@ -111,6 +151,13 @@ export default function SearchPage() {
 
   const handleAsk = useCallback(() => {
     if (!askQuestion.trim() || !defaultAskModel) return
+    // Requirements mode answers from the ontology, which a corpus names. With
+    // the field empty the question would otherwise become an ordinary search
+    // over the whole knowledge base, so it is refused instead.
+    if (requirementsEnabled && !corpusId.trim()) {
+      toast.error(t('requirements.scope.mandatory'))
+      return
+    }
 
     const models = customModels || {
       strategy: defaultAskModel,
@@ -118,12 +165,26 @@ export default function SearchPage() {
       finalAnswer: defaultAskModel
     }
 
-    ask.sendAsk(askQuestion, models, { notebookIds: scopeNotebookIds })
-  }, [askQuestion, defaultAskModel, customModels, scopeNotebookIds, ask])
+    ask.sendAsk(askQuestion, models, {
+      notebookIds: scopeNotebookIds,
+      // Requirements mode answers from the ontology: the corpus is named
+      // explicitly, and the notebooks stay exactly what was selected (an
+      // empty selection is refused by the API, never widened).
+      ...(requirementsEnabled && corpusId.trim()
+        ? {
+            ontology: {
+              corpusId: corpusId.trim(),
+              snapshotId: reviewSnapshot.trim() || null,
+            },
+          }
+        : {}),
+    })
+  }, [askQuestion, defaultAskModel, customModels, scopeNotebookIds, requirementsEnabled, corpusId, reviewSnapshot, ask])
 
   // Auto-trigger search/ask when arriving with URL params
   useEffect(() => {
-    // Skip if already triggered or no query
+    // Skip if already triggered or no query, and in requirements mode there
+    // is no query to run.
     if (hasAutoTriggeredRef.current || !urlQuery) return
 
     // Wait for models to load before triggering ask
@@ -141,8 +202,7 @@ export default function SearchPage() {
   // Handle URL param changes while on page (e.g., from command palette again)
   useEffect(() => {
     const currentQ = searchParams?.get('q') || ''
-    const rawCurrentMode = searchParams?.get('mode')
-    const currentMode = rawCurrentMode === 'search' ? 'search' : 'ask'
+    const currentMode = tabFromSearchParams(searchParams)
 
     // Check if URL params have changed
     if (currentQ !== lastUrlParamsRef.current.q || currentMode !== lastUrlParamsRef.current.mode) {
@@ -168,10 +228,38 @@ export default function SearchPage() {
     <AppShell>
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-4xl px-6 py-7 lg:px-8">
-        <h1 className="mb-6 font-display text-[2rem] font-bold leading-tight tracking-[-0.03em]">{t('searchPage.askAndSearch')}</h1>
+        <div className="mb-6 flex flex-wrap items-start justify-between gap-3">
+          <h1 className="font-display text-[2rem] font-bold leading-tight tracking-[-0.03em]">{t('searchPage.askAndSearch')}</h1>
+          <label htmlFor="ontology-mode" className="flex items-center gap-2 rounded-full border border-line px-3 py-1.5 text-xs">
+            <Checkbox
+              id="ontology-mode"
+              checked={requirementsEnabled}
+              onCheckedChange={(checked) => {
+                const next = checked === true
+                setRequirementsEnabled(next)
+                setActiveTab(next ? 'requirements' : 'ask')
+              }}
+            />
+            <span>{t('requirements.enable')}</span>
+          </label>
+        </div>
 
-        <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as 'ask' | 'search')} className="w-full space-y-6">
-          <TabsList aria-label={t('common.accessibility.searchKB')} className="grid w-full max-w-md grid-cols-2 gap-1 rounded-full border border-line bg-surface-recessed p-1">
+        {requirementsEnabled && (
+          <div className="mb-4">
+            <OntologyScopeControls
+              corpusId={corpusId}
+              onCorpusChange={setCorpusId}
+              snapshot={reviewSnapshot}
+              onSnapshotChange={setReviewSnapshot}
+              notebookIds={scopeNotebookIds}
+              onNotebookIdsChange={setScopeNotebookIds}
+              disabled={ask.isStreaming}
+            />
+          </div>
+        )}
+
+        <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as SearchTab)} className="w-full space-y-6">
+          <TabsList aria-label={t('common.accessibility.searchKB')} className={`grid w-full max-w-md gap-1 rounded-full border border-line bg-surface-recessed p-1 ${requirementsEnabled ? 'grid-cols-3 max-w-2xl' : 'grid-cols-2'}`}>
             <TabsTrigger value="ask" className="rounded-full border-0 data-[state=active]:bg-surface data-[state=active]:shadow-soft">
               <MessageCircleQuestion className="h-4 w-4" />
               {t('searchPage.askBeta')}
@@ -180,6 +268,12 @@ export default function SearchPage() {
               <Search className="h-4 w-4" />
               {t('searchPage.search')}
             </TabsTrigger>
+            {requirementsEnabled && (
+              <TabsTrigger value="requirements" className="rounded-full border-0 data-[state=active]:bg-surface data-[state=active]:shadow-soft">
+                <ClipboardList className="h-4 w-4" />
+                {t('requirements.tab')}
+              </TabsTrigger>
+            )}
           </TabsList>
 
           <TabsContent value="ask" className="mt-6">
@@ -203,7 +297,7 @@ export default function SearchPage() {
                     onKeyDown={(e) => {
                       // Submit on Cmd/Ctrl+Enter
                       if (
-                        hasEmbeddingModel &&
+                        canAsk &&
                         (e.metaKey || e.ctrlKey) &&
                         e.key === 'Enter' &&
                         !ask.isStreaming &&
@@ -217,12 +311,12 @@ export default function SearchPage() {
                     rows={3}
                     aria-label={t('common.accessibility.enterQuestion')}
                   />
-                  {hasEmbeddingModel && (
+                  {canAsk && (
                     <p className="text-xs text-muted-foreground">{t('searchPage.pressToSubmit')}</p>
                   )}
                 </div>
 
-                {/* Notebook scope */}
+                {/* Notebook scope — the ontology scope is stated above the tabs */}
                 <NotebookScopeSelector
                   selectedIds={scopeNotebookIds}
                   onChange={setScopeNotebookIds}
@@ -230,7 +324,7 @@ export default function SearchPage() {
                 />
 
                 {/* Models Display */}
-                {!hasEmbeddingModel ? (
+                {!canAsk ? (
                   <div className="flex items-center gap-2 p-3 text-sm text-warn bg-warn-tint rounded-md">
                     <AlertCircle className="h-4 w-4" />
                     <span>{t('searchPage.noEmbeddingModel')}</span>
@@ -302,6 +396,8 @@ export default function SearchPage() {
                   strategy={ask.strategy}
                   answers={ask.answers}
                   finalAnswer={ask.finalAnswer}
+                  ontology={requirementsEnabled && corpusId.trim() ? { corpusId: corpusId.trim(), notebookIds: scopeNotebookIds } : null}
+                  ontologyAnswer={ask.ontology}
                 />
 
                 {/* Advanced Models Dialog */}
@@ -524,9 +620,110 @@ export default function SearchPage() {
               </CardContent>
             </Card>
           </TabsContent>
+
+          {requirementsEnabled && (
+            <TabsContent value="requirements" className="mt-6 space-y-6">
+              <RequirementsWorkspace
+                corpusId={corpusId.trim()}
+                notebookIds={scopeNotebookIds}
+                snapshotId={reviewSnapshot.trim() || null}
+                initialMatrixId={matrixId}
+                onMatrixChange={setMatrixId}
+              />
+              <ReviewQueue
+                corpusId={corpusId.trim()}
+                notebookIds={scopeNotebookIds}
+                snapshotId={reviewSnapshot.trim() || null}
+                onDecided={() => setReviewSnapshot(reviewSnapshot.trim())}
+              />
+            </TabsContent>
+          )}
         </Tabs>
         </div>
       </div>
     </AppShell>
+  )
+}
+
+/**
+ * The corpus, notebooks and pinned snapshot an ontology read names.
+ *
+ * All three live here, above the tabs, because every tab that reads the
+ * ontology needs the same scope and a reader must be able to state it without
+ * first finding a control on another tab. The corpus is mandatory and never
+ * inferred: the notebooks belong to any number of corpora, so a request names
+ * the one it means. At least one notebook is mandatory too — the workspace
+ * never reads every notebook by default. A pinned snapshot is optional — the
+ * corpus' active published one is read when none is given — and a snapshot
+ * that is not the active one is refused by the API rather than read as a
+ * stale view.
+ */
+function OntologyScopeControls({
+  corpusId,
+  onCorpusChange,
+  snapshot,
+  onSnapshotChange,
+  notebookIds,
+  onNotebookIdsChange,
+  disabled,
+}: {
+  corpusId: string
+  onCorpusChange: (value: string) => void
+  snapshot: string
+  onSnapshotChange: (value: string) => void
+  notebookIds: string[]
+  onNotebookIdsChange: (ids: string[]) => void
+  disabled: boolean
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className="grid grid-cols-1 gap-3 rounded-md border border-line p-3 sm:grid-cols-2" role="group" aria-label={t('requirements.scope.title')}>
+      <div className="space-y-1">
+        <Label htmlFor="ontology-corpus" className="text-sm">
+          {t('requirements.scope.corpus')}
+          <span className="ml-1 text-warn-deep" aria-hidden="true">*</span>
+        </Label>
+        <Input
+          id="ontology-corpus"
+          value={corpusId}
+          onChange={(event) => onCorpusChange(event.target.value)}
+          placeholder={t('requirements.scope.corpusPlaceholder')}
+          disabled={disabled}
+          autoComplete="off"
+        />
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor="ontology-snapshot" className="text-sm">{t('requirements.scope.snapshot')}</Label>
+        <Input
+          id="ontology-snapshot"
+          value={snapshot}
+          onChange={(event) => onSnapshotChange(event.target.value)}
+          placeholder={t('requirements.scope.snapshotPlaceholder')}
+          disabled={disabled}
+          autoComplete="off"
+        />
+        <p className="text-xs text-muted-foreground">{t('requirements.scope.hint')}</p>
+      </div>
+      <div className="space-y-1 sm:col-span-2">
+        <NotebookScopeSelector
+          selectedIds={notebookIds}
+          onChange={onNotebookIdsChange}
+          disabled={disabled}
+        />
+        <p className="text-xs text-muted-foreground">{t('requirements.scope.notebooksHint')}</p>
+      </div>
+      {!corpusId.trim() && (
+        <p role="alert" className="sm:col-span-2 flex items-center gap-2 text-xs text-warn-deep">
+          <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+          {t('requirements.scope.mandatory')}
+        </p>
+      )}
+      {corpusId.trim() && notebookIds.length === 0 && (
+        <p role="alert" className="sm:col-span-2 flex items-center gap-2 text-xs text-warn-deep">
+          <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+          {t('requirements.mandatoryScope')}
+        </p>
+      )}
+    </div>
   )
 }

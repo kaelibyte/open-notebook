@@ -10,6 +10,7 @@ from api.command_service import CommandService
 from open_notebook.exceptions import (
     ConfigurationError,
     InvalidInputError,
+    NotFoundError,
     OpenNotebookError,
 )
 from open_notebook.ontology import applicability as applicability_module
@@ -19,6 +20,7 @@ from open_notebook.ontology import matrix as matrix_module
 from open_notebook.ontology import repository as repository_module
 from open_notebook.ontology import retrieval as retrieval_module
 from open_notebook.ontology import review as review_module
+from open_notebook.ontology import viewer as viewer_module
 from open_notebook.ontology.auth import OperatorIdentity, require_operator
 from open_notebook.ontology.config import get_ontology_settings
 from open_notebook.ontology.readiness import evaluate_readiness
@@ -703,6 +705,122 @@ async def get_ontology_evidence(
         raise HTTPException(
             status_code=500, detail="The evidence could not be read"
         ) from error
+
+
+@router.post("/ontology/reviews/preflight")
+async def preflight_ontology_review(
+    body: dict[str, Any],
+    _ready: PublicationReadyDep,
+    identity: OperatorDep,
+) -> JSONResponse:
+    """Whether an operator may review this snapshot now, or it already moved.
+
+    The queue reads this before it shows the review controls, so a reviewer
+    whose version moved is turned away before they acknowledge anything. It
+    writes nothing. A version that moved answers ``409`` with ``kind:
+    "review_stale"``, the same answer a review that lost the compare-and-set
+    gets.
+    """
+    for forbidden in ("actor", "operator_id", "operator"):
+        if forbidden in body:
+            raise HTTPException(
+                status_code=400,
+                detail=f"'{forbidden}' is server-configured and may not be set by a request",
+            )
+    try:
+        state = await review_module.review_preflight(
+            _require_text(body, "snapshot_id"),
+            _require_notebooks(body),
+            expected_version=_optional_int(body, "expected_version"),
+        )
+    except repository_module.PublishConflict as conflict:
+        return JSONResponse(
+            status_code=409,
+            content={"detail": str(conflict), "kind": conflict.kind},
+        )
+    return JSONResponse(status_code=200, content=state)
+
+
+@router.get("/ontology/evidence/{evidence_id}/view")
+async def get_ontology_evidence_view(
+    evidence_id: str,
+    corpus: str,
+    notebook_ids: str | None = None,
+    snapshot_id: str | None = None,
+) -> dict:
+    """One citation's exact evidence: its locator, its record and what opens it.
+
+    Read under the same scope as the evidence itself. The reply says which page
+    (checked against the document's own page count), clause, table cell or
+    figure the citation points at, whether the original can be opened, and how
+    the browser should show it: a PDF page, an Office document's structural
+    position, or a page of a locally generated PDF. A locator field the
+    extraction never read is absent, never guessed.
+    """
+    scope = _evidence_scope(corpus, notebook_ids, snapshot_id)
+    return await viewer_module.view(
+        scope,
+        evidence_id,
+        asset_url=_evidence_url(scope, evidence_id, "asset"),
+        derivative_url=_evidence_url(scope, evidence_id, "derivative"),
+    )
+
+
+@router.get("/ontology/evidence/{evidence_id}/derivative")
+async def get_ontology_evidence_derivative(
+    evidence_id: str,
+    corpus: str,
+    notebook_ids: str | None = None,
+    snapshot_id: str | None = None,
+):
+    """The PDF generated locally from one evidence record's document.
+
+    Only served when it exists beside the original in the read-only import
+    root, and only while the evidence itself is readable under the scope. It is
+    a local convenience for opening an Office document's pages, never evidence.
+    """
+    from fastapi.responses import FileResponse
+
+    try:
+        path, info = await viewer_module.derivative_for_evidence(
+            _evidence_scope(corpus, notebook_ids, snapshot_id), evidence_id
+        )
+    except NotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    # Inline: this file is what the viewer's frame shows. An attachment
+    # disposition would make the browser download it instead of opening the
+    # cited page. The reader can still save it from the viewer.
+    return FileResponse(
+        path=path,
+        filename=str(info["filename"]),
+        media_type="application/pdf",
+        content_disposition_type="inline",
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-Ontology-Evidence-Sha256": str(info["sha256"]),
+        },
+    )
+
+
+def _evidence_url(
+    scope: retrieval_module.RetrievalScope, evidence_id: str, kind: str
+) -> str:
+    """The API route the viewer opens one evidence file from, under its scope.
+
+    The URL names the same corpus, notebooks and snapshot the view was read
+    with, so opening the file re-applies exactly the scope the record was read
+    under and cannot reach anything the record itself could not.
+    """
+    from urllib.parse import quote
+
+    query = [("corpus", scope.corpus)]
+    if scope.snapshot_id:
+        query.append(("snapshot_id", scope.snapshot_id))
+    query.append(("notebook_ids", ",".join(scope.notebook_ids)))
+    return f"/api/ontology/evidence/{quote(evidence_id, safe='')}/{kind}?" + "&".join(
+        f"{name}={quote(value, safe='')}" for name, value in query
+    )
 
 
 @router.get("/ontology/evidence/{evidence_id}/asset")

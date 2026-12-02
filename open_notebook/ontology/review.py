@@ -1290,6 +1290,71 @@ async def publish_snapshot(
     }
 
 
+async def review_preflight(
+    snapshot_id: str,
+    notebook_ids: Sequence[str] | None,
+    *,
+    expected_version: int | None = None,
+) -> dict[str, Any]:
+    """Whether a review of this snapshot may start, without writing anything.
+
+    This is the check an operator queue runs before it shows the review
+    controls. A review records its decision with an optimistic compare-and-set
+    on ``review_version``, so a reviewer who read version *n* must be told that
+    it has already moved *before* they acknowledge anything — otherwise the
+    refusal arrives only after they confirmed, and the acknowledgement they
+    gave describes a state nobody reads any more.
+
+    A review that may start returns the state plus the gates the operator has
+    to clear; a review whose version moved raises
+    :class:`repository.PublishConflict` (``kind='review_stale'``), which the API
+    answers as ``409``. A version the caller did not name is reported as the
+    current one, so the first call is always a plain state read.
+    """
+    state = await snapshot_state(snapshot_id, notebook_ids)
+    current = int(state["review_version"])
+    if expected_version is not None and int(expected_version) != current:
+        raise repository.PublishConflict(
+            "the snapshot is at review version "
+            f"{current} while this review read version {expected_version}; "
+            "reload the queue to review what is there now",
+            kind="review_stale",
+            snapshot_id=state["snapshot_id"],
+        )
+    snapshot = await repository.get_snapshot(state["snapshot_id"])
+    gates: list[str] = []
+    if state["status"] != "staged":
+        gates.append("snapshot_not_staged")
+    if state["review_state"] == "superseded":
+        gates.append("snapshot_superseded")
+    if snapshot.get("status") == "staged":
+        items = await repository.read_snapshot_items_unscoped(state["snapshot_id"])
+        if not _states_a_claim(items):
+            gates.append("no_claims")
+    gates.extend(f"policy_{name}" for name in _policy_gates())
+    return {
+        **state,
+        "expected_review_version": current,
+        "can_review": not gates,
+        "gates": gates,
+    }
+
+
+def _policy_gates() -> list[str]:
+    """The policy gates this deployment currently fails.
+
+    These are the states a review cannot proceed without, named exactly as
+    :func:`policy_gate` reports them: ontology mode off, an invalid
+    configuration, a missing operator identity or no pinned verifier.
+    """
+    policy = policy_gate()
+    return [
+        name
+        for name in ("enabled", "config_valid", "operator_id", "verifier_version")
+        if not policy.get(name)
+    ]
+
+
 def _record_ident(key: str) -> str:
     """A record identifier for a decision key, safe to interpolate.
 

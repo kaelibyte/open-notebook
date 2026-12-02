@@ -177,6 +177,7 @@ def build_matrix(
     snapshot_id = str(snapshot.get("key") or snapshot.get("id") or "")
     profile_sha256 = profile.sha256()
     stated = session_view(session)
+    reviewed = _review_view(snapshot)
     evaluated = {
         "outcome_counts": rows["outcome_counts"],
         "rows": rows["rows"],
@@ -204,9 +205,13 @@ def build_matrix(
         "profile": profile.as_dict(),
         "profile_sha256": profile_sha256,
         "result_sha256": result_sha256,
+        # The snapshot's review state at evaluation time, so a reviewer reads
+        # which edition of the corpus a row governs under.
+        "snapshot_review": reviewed,
         "session": stated,
         **evaluated,
     }
+
     record: dict[str, Any] = {
         "key": key,
         "matrix_id": key,
@@ -217,12 +222,22 @@ def build_matrix(
         "scope_sha256": scope_sha256,
         "notebook_keys": sorted(scope),
         "binding_generation": int(binding_generation),
+        "review_version": reviewed["review_version"],
         "actor": stated.get("reviewed_by") or "unrecorded",
         "session": stated,
         "document": canonical_json(document),
         "outcome_counts": rows["outcome_counts"],
     }
     return {"key": key, "document": document, "record": record}
+
+
+def _review_view(snapshot: Mapping[str, Any]) -> dict[str, Any]:
+    """A published snapshot's review and publication state, as the matrix saw it."""
+    return {
+        "review_version": int(snapshot.get("review_version") or 0),
+        "review_state": snapshot.get("review_state") or "pending",
+        "published_at": str(snapshot.get("published_at") or "") or None,
+    }
 
 
 async def evaluate_and_record(
