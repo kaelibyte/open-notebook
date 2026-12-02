@@ -209,7 +209,16 @@ def review_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, verifier: Verifier) -> Verifier:
+    # The batch seam is installed where the review path calls it
+    # (``review_module.semantic_review`` is the same module object).
     monkeypatch.setattr(sr, "run_batch", verifier, raising=True)
+    # A stand-in for the tool cannot pass the pinned binary's preflight: the
+    # fixtures stand in for the binary *and* for its pin, so the review path
+    # itself (export, judgement, decision rows) is what runs here. The real
+    # binary's preflight is covered by its own tests and the live suite.
+    monkeypatch.setattr(
+        sr, "require_tool_available", lambda *args, **kwargs: None, raising=True
+    )
     monkeypatch.setattr(
         sr,
         "preflight_verifier",

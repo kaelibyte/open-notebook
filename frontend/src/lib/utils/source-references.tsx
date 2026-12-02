@@ -1,7 +1,51 @@
 import React from 'react'
-import { FileText, Lightbulb, FileEdit } from 'lucide-react'
+import { FileText, Lightbulb, FileEdit, Quote } from 'lucide-react'
 
-export type ReferenceType = 'source' | 'note' | 'source_insight'
+export type ReferenceType = 'source' | 'note' | 'source_insight' | 'evidence'
+
+/**
+ * A structured ontology citation: `[evidence:ontology_evidence:<id>]`.
+ *
+ * It is a different kind of reference from the record-level ones: it names one
+ * exact place in a document (a page, a clause, a table cell), and clicking it
+ * opens that place in the evidence viewer instead of a record. The id charset
+ * is the one the ontology keys use, so a malformed key does not become a link.
+ */
+export const EVIDENCE_REFERENCE_SOURCE = String.raw`\[?(?:evidence:)?(ontology_evidence:[a-z0-9]+)\]?`
+
+export interface ParsedEvidenceReference {
+  evidenceId: string
+  originalText: string
+  startIndex: number
+  endIndex: number
+}
+
+/**
+ * Parse structured ontology citations out of an answer.
+ *
+ * Both the short form (`[ontology_evidence:abc]`) and the long form
+ * (`[evidence:ontology_evidence:abc]`) name the same evidence, and the
+ * brackets are optional in each, because a model writes any of them.
+ */
+export function parseEvidenceReferences(text: string): ParsedEvidenceReference[] {
+  const matches: ParsedEvidenceReference[] = []
+  const pattern = new RegExp(EVIDENCE_REFERENCE_SOURCE, 'gi')
+  let match
+  while ((match = pattern.exec(text)) !== null) {
+    matches.push({
+      evidenceId: match[1],
+      originalText: match[0],
+      startIndex: match.index,
+      endIndex: pattern.lastIndex,
+    })
+  }
+  return matches
+}
+
+/** Whether an answer carries any structured ontology citation at all. */
+export function hasEvidenceReferences(text: string): boolean {
+  return parseEvidenceReferences(text).length > 0
+}
 
 export interface ParsedReference {
   type: ReferenceType
@@ -179,6 +223,12 @@ export function convertSourceReferences(
  * @returns Text with references converted to markdown links
  */
 export function convertReferencesToMarkdownLinks(text: string): string {
+  // Step 0: structured ontology citations become their own link form first, so
+  // the record-reference pass below can never read `ontology_evidence` as a
+  // `note:`/`source:` id. An unresolved citation (one whose evidence was
+  // removed by the server's citation check) is left as it stands.
+  text = convertEvidenceCitationsToMarkdown(text)
+
   // Step 1: Find ALL references using simple greedy pattern.
   // `insight:` is accepted as an alias for `source_insight` and normalized below.
   // A repeated prefix (`source:source:abc`) is skipped, as in parseSourceReferences.
@@ -325,6 +375,76 @@ export function createReferenceLinkComponent(
 
   ReferenceLinkComponent.displayName = 'ReferenceLinkComponent'
   return ReferenceLinkComponent
+}
+
+/**
+ * Turn structured ontology citations into markdown links the renderer reads.
+ *
+ * `[evidence:ontology_evidence:abc]` becomes `[abc](#ev-ontology_evidence:abc)`,
+ * and the citation number a reader sees comes from the answer's own evidence
+ * order when one is given (the registry order the API returned), so the same
+ * evidence is always the same number in one answer.
+ */
+export function convertEvidenceCitationsToMarkdown(
+  text: string,
+  evidenceOrder: string[] = []
+): string {
+  const references = parseEvidenceReferences(text)
+  if (references.length === 0) return text
+  let result = text
+  for (let index = references.length - 1; index >= 0; index--) {
+    const reference = references[index]
+    const known = evidenceOrder.indexOf(reference.evidenceId)
+    const label = known >= 0 ? String(known + 1) : reference.evidenceId.split(':')[1]?.slice(0, 4) ?? 'E'
+    const link = `[${label}](#ev-${reference.evidenceId})`
+    result = result.substring(0, reference.startIndex) + link + result.substring(reference.endIndex)
+  }
+  return result
+}
+
+/**
+ * A markdown link component that opens an ontology evidence citation.
+ *
+ * Every `#ev-` link is an evidence citation; every other `#ref-` link keeps
+ * its own handler, so an answer that mixes record citations and exact
+ * evidence citations renders both.
+ */
+export function createEvidenceAwareLinkComponent(
+  onReferenceClick: (type: ReferenceType, id: string) => void,
+  onEvidenceClick: (evidenceId: string) => void
+) {
+  const ReferenceLink = createReferenceLinkComponent(onReferenceClick)
+
+  const EvidenceAwareLink = ({
+    href,
+    children,
+    ...props
+  }: React.AnchorHTMLAttributes<HTMLAnchorElement> & {
+    href?: string
+    children?: React.ReactNode
+  }) => {
+    if (href?.startsWith('#ev-')) {
+      const evidenceId = href.substring(4)
+      return (
+        <button
+          onClick={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            onEvidenceClick(evidenceId)
+          }}
+          className="text-primary hover:underline cursor-pointer inline font-medium"
+          type="button"
+          title={evidenceId}
+        >
+          <Quote className="h-3 w-3 inline mr-1" aria-hidden="true" />
+          {children}
+        </button>
+      )
+    }
+    return <ReferenceLink href={href} {...props}>{children}</ReferenceLink>
+  }
+  EvidenceAwareLink.displayName = 'EvidenceAwareLink'
+  return EvidenceAwareLink
 }
 
 /**

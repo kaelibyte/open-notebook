@@ -8,6 +8,14 @@ export interface SearchRequest {
   minimum_score: number
   /** Restrict results to these notebooks; omit or empty for the whole knowledge base (#574, #87). */
   notebook_ids?: string[]
+  /** Ask the engineering ontology instead of the knowledge base (#23, #24). */
+  retrieval_mode?: 'ontology'
+  /** The ontology corpus; mandatory in ontology mode. */
+  corpus_id?: string
+  /** Pin a snapshot; it must be the corpus' active published one. */
+  snapshot_id?: string
+  /** Embedding discovery over scoped evidence; needs a usable embedding model. */
+  vector_discovery?: boolean
 }
 
 export interface SearchResult {
@@ -39,6 +47,16 @@ export interface AskRequest {
   final_answer_model: string
   /** Restrict every search of the strategy to these notebooks; omit or empty for all (#574, #87). */
   notebook_ids?: string[]
+  /** Answer from the engineering ontology's published snapshot (#23, #24). */
+  retrieval_mode?: 'ontology'
+  /** The ontology corpus; mandatory in ontology mode. */
+  corpus_id?: string
+  /** Pin a snapshot; it must be the corpus' active published one. */
+  snapshot_id?: string
+  /** Embedding discovery over scoped evidence. */
+  vector_discovery?: boolean
+  /** How many evidence records the request reads. */
+  limit?: number
 }
 
 export interface AskResponse {
@@ -62,4 +80,6 @@ export interface AskStreamEvent {
   content?: string
   final_answer?: string
   message?: string
+  /** The ontology evidence report; only ontology answers carry it. */
+  evidence?: Record<string, unknown>
 }

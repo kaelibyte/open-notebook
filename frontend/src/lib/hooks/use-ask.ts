@@ -7,6 +7,7 @@ import { getApiErrorMessage } from '@/lib/utils/error-handler'
 import { searchApi } from '@/lib/api/search'
 import { API_TIMEOUT_MS } from '@/lib/api/client'
 import { AskStreamEvent } from '@/lib/types/search'
+import { EvidenceView } from '@/lib/types/ontology'
 
 interface AskModels {
   strategy: string
@@ -14,9 +15,24 @@ interface AskModels {
   finalAnswer: string
 }
 
+/**
+ * Ask over the engineering ontology (`retrieval_mode: "ontology"`). The corpus
+ * and the notebooks are mandatory: an empty scope is refused by the API rather
+ * than read as the whole knowledge base, so this hook never widens one.
+ */
+export interface OntologyAskOptions {
+  corpusId: string
+  /** The pinned snapshot; omitted means the corpus' active one. */
+  snapshotId?: string | null
+  vector?: boolean
+  limit?: number
+}
+
 interface AskOptions {
   /** Notebook ids to scope the search to; empty = whole knowledge base. */
   notebookIds?: string[]
+  /** Ask the ontology instead of the knowledge base. */
+  ontology?: OntologyAskOptions
 }
 
 interface StrategyData {
@@ -30,6 +46,53 @@ interface AskState {
   answers: string[]
   finalAnswer: string | null
   error: string | null
+  /** Ontology mode only: the evidence records the checked answer cites. */
+  evidence: EvidenceView[]
+  /** Ontology mode only: snapshot, scope and the citation check's rejections. */
+  ontology: OntologyAnswer | null
+}
+
+/** The scope one ontology answer was read under, kept with the answer. */
+export interface OntologyAnswerScope {
+  corpusId: string
+  notebookIds: string[]
+  snapshotId: string
+}
+
+/**
+ * An evidence record as an Ask answer lists it.
+ *
+ * The API sends the record itself (`EvidenceRow.as_dict()`), whose page,
+ * clause, table cell and figure are separate fields; the viewer's normalized
+ * `locator` is this module's own. A record that arrives without a locator gets
+ * one from those fields, so nothing the API stated is dropped on the way in.
+ */
+function evidenceRecord(record: Record<string, unknown>): EvidenceView {
+  const field = (name: string) => record[name]
+  const locator =
+    (record.locator as Record<string, unknown> | undefined) ??
+    Object.fromEntries(
+      ['page', 'printed_label', 'clause', 'table', 'row', 'row_label', 'column', 'figure', 'bbox'].filter(
+        (name) => field(name) !== undefined && field(name) !== null,
+      ).map((name) => [name, field(name)]),
+    )
+  return { ...(record as unknown as EvidenceView), locator, live: true }
+}
+
+/** The evidence report both ontology Ask routes return (issue #23). */
+export interface OntologyAnswer {
+  snapshotId: string
+  scope: string[]
+  evidence: EvidenceView[]
+  rejected: Array<{ key: string; reason: string }>
+  target: unknown
+  warnings: string[]
+  /**
+   * The corpus, notebooks and snapshot this answer was read under. It is
+   * fixed when the answer completes: a reader who then changes the controls
+   * is still looking at this answer, and its citations still open under it.
+   */
+  answerScope: OntologyAnswerScope | null
 }
 
 // Idle watchdog for the SSE stream: if no bytes arrive for this long, treat the
@@ -43,6 +106,47 @@ interface AskState {
 // Studio) that legitimately take a while between events aren't cut off mid-stream.
 const STREAM_IDLE_TIMEOUT_MS = API_TIMEOUT_MS
 
+/** The evidence shape an ontology answer's `complete` event carries. */
+interface OntologyEvidencePayload {
+  corpus?: string
+  snapshot_id?: string
+  scope?: { notebooks?: string[] }
+  evidence?: Array<Record<string, unknown>>
+  rejected_citations?: Array<{ key?: string; reason?: string }>
+  target?: unknown
+  diagnostics?: { warnings?: string[] }
+}
+
+/**
+ * Read one ontology answer's evidence report into the shape the viewer uses.
+ *
+ * The API already did the scope, the checks and the citation filtering; this
+ * only names the fields the UI shows and keeps every rejection, so a citation
+ * the server refused is visible instead of silently missing.
+ */
+export function ontologyReport(
+  payload: OntologyEvidencePayload | undefined,
+  options: AskOptions
+): OntologyAnswer | null {
+  if (!payload) return null
+  const records = Array.isArray(payload.evidence) ? payload.evidence : []
+  const evidence: EvidenceView[] = records.map(evidenceRecord)
+  const snapshotId = payload.snapshot_id ?? options.ontology?.snapshotId ?? ''
+  const notebooks = payload.scope?.notebooks ?? options.notebookIds ?? []
+  const corpusId = payload.corpus ?? options.ontology?.corpusId ?? ''
+  return {
+    snapshotId,
+    scope: notebooks,
+    evidence,
+    rejected: (payload.rejected_citations ?? [])
+      .filter((item) => typeof item.key === 'string')
+      .map((item) => ({ key: item.key as string, reason: item.reason ?? 'rejected' })),
+    target: payload.target ?? null,
+    warnings: payload.diagnostics?.warnings ?? [],
+    answerScope: corpusId ? { corpusId, notebookIds: notebooks, snapshotId } : null,
+  }
+}
+
 export function useAsk() {
   const { t } = useTranslation()
   const [state, setState] = useState<AskState>({
@@ -50,7 +154,9 @@ export function useAsk() {
     strategy: null,
     answers: [],
     finalAnswer: null,
-    error: null
+    error: null,
+    evidence: [],
+    ontology: null
   })
   const streamTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const abortControllerRef = useRef<AbortController | null>(null)
@@ -130,7 +236,9 @@ export function useAsk() {
       strategy: null,
       answers: [],
       finalAnswer: null,
-      error: null
+      error: null,
+      evidence: [],
+      ontology: null
     })
 
     // Arm the idle watchdog; it is re-armed on every received chunk below.
@@ -144,6 +252,19 @@ export function useAsk() {
         final_answer_model: models.finalAnswer,
         ...(options.notebookIds && options.notebookIds.length > 0
           ? { notebook_ids: options.notebookIds }
+          : {}),
+        // Ontology mode is a per-request opt-in. The scope it names is the
+        // one the request asked for, never a default: an empty notebook list
+        // stays empty so the API refuses it instead of reading everything.
+        ...(options.ontology
+          ? {
+              retrieval_mode: 'ontology' as const,
+              corpus_id: options.ontology.corpusId,
+              notebook_ids: options.notebookIds ?? [],
+              vector_discovery: options.ontology.vector ?? false,
+              ...(options.ontology.snapshotId ? { snapshot_id: options.ontology.snapshotId } : {}),
+              ...(options.ontology.limit ? { limit: options.ontology.limit } : {})
+            }
           : {})
       }, signal)
 
@@ -197,6 +318,12 @@ export function useAsk() {
                 stopStreaming(data.content || '')
               } else if (data.type === 'complete') {
                 stopStreaming(data.final_answer ?? undefined)
+                if (data.evidence) {
+                  const report = ontologyReport(data.evidence, options)
+                  if (report && mountedRef.current) {
+                    setState(prev => ({ ...prev, evidence: report.evidence, ontology: report }))
+                  }
+                }
               } else if (data.type === 'error') {
                 stopStreaming()
                 throw new Error(data.message || 'Stream error occurred')
@@ -252,7 +379,9 @@ export function useAsk() {
       strategy: null,
       answers: [],
       finalAnswer: null,
-      error: null
+      error: null,
+      evidence: [],
+      ontology: null
     })
   }, [clearStreamTimeout])
 

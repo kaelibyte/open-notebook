@@ -109,6 +109,8 @@ describe('SearchPage', () => {
       answers: [],
       finalAnswer: null,
       error: null,
+      evidence: [],
+      ontology: null,
       reset: vi.fn(),
     })
     mockUseSearch.mockReturnValue({
