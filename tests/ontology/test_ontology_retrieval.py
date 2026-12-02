@@ -414,7 +414,7 @@ def test_vector_discovery_ranks_below_a_keyword_hit(
     corpus, monkeypatch, ontology_enabled
 ):
     class _Embedding:
-        async def embed(self, texts):
+        async def aembed(self, texts):
             # The query and the rows that name a hose point one way, so
             # discovery has exactly those rows to offer beside the term hit;
             # the tier still decides the order.
@@ -626,7 +626,7 @@ def test_the_request_limit_bounds_the_returned_evidence(corpus):
 
 def test_a_vector_hit_never_replaces_a_keyword_candidate(corpus, monkeypatch):
     class _Embedding:
-        async def embed(self, texts):
+        async def aembed(self, texts):
             return [[1.0, 0.0] for _ in texts]
 
     async def embedding_model():

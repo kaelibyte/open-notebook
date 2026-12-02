@@ -91,9 +91,10 @@ _STANDARD_WORDS = (
     "VDE|SIS|SFS|NBN|SN|MSZ|STN|GOST|KS|IS|SAA|CAN|ABNT|EN\s+ISO"
 )
 _DESIGNATION = re.compile(
-    r"(?<![\w.-])(?P<family>\b(?:" + _STANDARD_WORDS + r")\b"
-    r"(?!(?:\s+(?:" + _STANDARD_WORDS + r")\b))"
-    r"(?:\s+(?:" + _STANDARD_WORDS + r")\b)?)"
+    # Consecutive standard prefixes are one family ("DIN EN 853",
+    # "BS EN ISO 1402"); an ordinary word in front of a number is not.
+    r"(?<![\w.-])(?P<family>\b(?:(?:" + _STANDARD_WORDS + r")\s+)*"
+    r"(?:" + _STANDARD_WORDS + r")\b)"
     r"\s*(?P<number>\d{2,6}(?:[.\-/]\d{1,4})*)"
     r"(?:\s*[:\-]\s*(?P<year>(?:19|20)\d{2}))?(?![\w.-])",
     re.IGNORECASE,
@@ -806,6 +807,8 @@ async def revoke(
     snapshot_id: str | None,
     row: EvidenceRow,
     view: SnapshotView | None = None,
+    *,
+    listed: set[str] | None = None,
 ) -> tuple[EvidenceRow | None, str | None]:
     """Re-read ``row``'s live binding; keep the row or name why it is gone.
 
@@ -813,11 +816,16 @@ async def revoke(
     lists the evidence inside the live scope, the Source binding is active,
     and the asset digest is the one the evidence was staged against.
     ``(None, reason)`` means it may not, and the reason names why without
-    printing a path. ``view`` is the metadata-only view a citation check
-    shares across its citations; one is opened when it is not given.
+    printing a path.
+
+    ``view`` is the live view a citation check shares across its citations,
+    and ``listed`` the evidence IDs that snapshot listed for it: the snapshot
+    is read once per verification pass, not once per citation, because every
+    read walks the snapshot and its records with its own connection.
     """
-    if view is None:
+    if view is None or listed is None:
         view = await _view(scope, snapshot_id, records=False)
+        listed = await _listed_evidence(view)
     source = row.source
     if not source or source not in set(view.scope.sources):
         return None, "the evidence's source is no longer in the live scope"
@@ -826,20 +834,20 @@ async def revoke(
         return None, "the source binding is no longer active in this scope"
     if row.binding_sha256 and binding.get("asset_sha256") != row.binding_sha256:
         return None, "the source binding changed after the evidence was staged"
+    if row.evidence_id not in listed:
+        return None, "the evidence is no longer part of the pinned snapshot"
+    return row, None
+
+
+async def _listed_evidence(view: SnapshotView) -> set[str]:
+    """The evidence IDs one snapshot lists for this view's scope."""
     listing = await repository.read_snapshot_items(
         view.snapshot_key, list(view.notebook_ids)
     )
-    evidence = next(
-        (
-            candidate
-            for candidate in listing.get("ontology_evidence", [])
-            if str(candidate.get("key") or candidate.get("id")) == row.evidence_id
-        ),
-        None,
-    )
-    if evidence is None:
-        return None, "the evidence is no longer part of the pinned snapshot"
-    return row, None
+    return {
+        str(candidate.get("key") or candidate.get("id"))
+        for candidate in listing.get("ontology_evidence", [])
+    }
 
 
 async def issue_citations(registry: EvidenceRegistry, text: str) -> CitationResult:
@@ -854,6 +862,7 @@ async def issue_citations(registry: EvidenceRegistry, text: str) -> CitationResu
     if not text:
         return CitationResult(text="", evidence_ids=(), rejected=())
     view: SnapshotView | None = None
+    listed: set[str] = set()
     missing_scope: str | None = None
     checked: dict[str, tuple[bool, str | None]] = {}
     emitted: list[str] = []
@@ -877,6 +886,7 @@ async def issue_citations(registry: EvidenceRegistry, text: str) -> CitationResu
                         view = await _view(
                             registry.scope, registry.snapshot_id, records=False
                         )
+                        listed = await _listed_evidence(view)
                     except InvalidInputError as error:
                         # The notebooks no longer reach the corpus at all, so
                         # every citation it gave is stale.
@@ -889,6 +899,7 @@ async def issue_citations(registry: EvidenceRegistry, text: str) -> CitationResu
                         registry.snapshot_id,
                         row,
                         view=view,
+                        listed=listed,
                     )
                     checked[key] = (reason is None, reason)
         ok, reason = checked[key]
@@ -1546,8 +1557,10 @@ async def _vector_rows(
     if not candidates:
         return [], []
     try:
-        vectors = await model.embed([row.statement or "" for row in candidates])
-        target = await model.embed([query])
+        # The async API, as the embedding pipeline uses it; the synchronous
+        # ``embed()`` returns a list that cannot be awaited (AGENTS.md).
+        vectors = await model.aembed([row.statement or "" for row in candidates])
+        target = await model.aembed([query])
         scores = _cosine(vectors, target)
     except Exception as exc:
         raise ConfigurationError(

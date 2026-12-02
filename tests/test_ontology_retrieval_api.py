@@ -43,8 +43,13 @@ def enabled(monkeypatch):
     from open_notebook.ontology.config import reset_ontology_settings
 
     monkeypatch.setenv("OPEN_NOTEBOOK_ONTOLOGY_ENABLED", "true")
+    # The project's test conftest clears the password to disable auth; the
+    # ontology gate still requires one to be configured.
+    monkeypatch.setenv("OPEN_NOTEBOOK_PASSWORD", "app-password-for-tests")
     reset_ontology_settings()
-    return "ontology_corpus:tests"
+    yield "ontology_corpus:tests"
+    monkeypatch.delenv("OPEN_NOTEBOOK_PASSWORD", raising=False)
+    reset_ontology_settings()
 
 
 def _model(model_id: str, model_type: str = "language"):
@@ -92,6 +97,32 @@ def _graph(*chunks):
             yield chunk
 
     return astream
+
+
+def test_ontology_retrieval_requires_the_app_password(client, monkeypatch):
+    from open_notebook.ontology.config import reset_ontology_settings
+
+    monkeypatch.setenv("OPEN_NOTEBOOK_ONTOLOGY_ENABLED", "true")
+    reset_ontology_settings()
+    # The flag alone is not the gate: without an app password the ontology
+    # router is absent, and retrieval must be refused too.
+    with patch("api.routers.search.retrieve_evidence") as retrieve:
+        response = client.post(
+            "/api/search",
+            json={
+                "query": "clause 4.2",
+                "retrieval_mode": "ontology",
+                "corpus_id": "ontology_corpus:tests",
+                "notebook_ids": ["notebook:one"],
+            },
+        )
+        asked = client.post(
+            "/api/search/ask/simple", json=_ask_body(notebook_ids=["notebook:one"])
+        )
+    assert response.status_code == 400
+    assert "not enabled" in response.json()["detail"]
+    assert asked.status_code == 400
+    retrieve.assert_not_called()
 
 
 def test_search_ontology_requires_the_feature(client, monkeypatch):

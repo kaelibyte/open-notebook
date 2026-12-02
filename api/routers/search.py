@@ -52,11 +52,18 @@ def _ontology_scope(
 
 
 async def _require_ontology_enabled() -> None:
-    """Ontology retrieval is only offered where ontology mode is on and valid."""
+    """Ontology retrieval is offered only where ontology mode is on and gated.
+
+    The same activation prerequisite as the ontology router: the flag, a valid
+    configuration, and an app password. Without the password the auth
+    middleware lets anonymous requests through, so this check is what keeps
+    published evidence behind the gate the router applies.
+    """
     from open_notebook.ontology.config import get_ontology_settings
+    from open_notebook.utils.encryption import get_secret_from_env
 
     settings = get_ontology_settings()
-    if not settings.enabled:
+    if not settings.enabled or not get_secret_from_env("OPEN_NOTEBOOK_PASSWORD"):
         raise InvalidInputError("Ontology retrieval is not enabled on this deployment")
     if not settings.config_valid:
         raise ConfigurationError(
