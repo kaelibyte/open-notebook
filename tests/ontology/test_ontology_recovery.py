@@ -483,3 +483,21 @@ def test_a_directory_symlink_is_reported_as_an_omission(tmp_path: Path) -> None:
     assert entry["skipped_symlinks"] == ["linked"]
     problems = recovery.verify_backup(tmp_path / "backup")
     assert any("skipped symlink (linked)" in problem for problem in problems)
+
+
+def test_a_rollback_without_a_target_is_unsupported() -> None:
+    """Nothing clears a corpus' active pointer, so a plan must name a target."""
+    plan = recovery.snapshot_rollback_plan(
+        corpus_id="ontology_corpus:1", current_active="snapshot:new", target=None
+    )
+    assert plan["supported"] is False
+    assert plan["steps"] == []
+    assert "no supported operation" in plan["reason"]
+
+
+def test_a_rollback_with_a_target_is_supported() -> None:
+    plan = recovery.snapshot_rollback_plan(
+        corpus_id="c", current_active="snapshot:new", target="snapshot:old"
+    )
+    assert plan["supported"] is True
+    assert plan["steps"]

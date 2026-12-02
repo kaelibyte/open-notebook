@@ -556,3 +556,21 @@ def test_baseline_reasoning_uses_the_baseline_schema(tmp_path: Path) -> None:
         replay_module.run_batch = original
     assert ["base.ttl", "active-schema.ttl"] in recorded
     assert ["candidate.ttl", "schema.ttl"] in recorded
+
+
+def test_a_typed_literal_parses_into_the_graph() -> None:
+    """The export writes ``"0.9"^^xsd:double``; binding must see it."""
+    from open_notebook.ontology.export import _prefix_header
+
+    document = (
+        "\n".join(_prefix_header("c"))
+        + '\n<urn:racn:a> <urn:racn:field/x> "0.9"^^xsd:double .\n'
+    ).encode()
+    triples = replay._graph_triples(document)
+    assert triples == {
+        (
+            "<urn:racn:a>",
+            "<urn:racn:field/x>",
+            '"0.9"^^<http://www.w3.org/2001/XMLSchema#double>',
+        )
+    }

@@ -562,7 +562,10 @@ def _asserted_triples(data: bytes) -> set[tuple[str, str, str]]:
 
 
 _IRI = r"<[^<>\s]+>"
-_LITERAL = r'"[^"\\]*(?:\\.[^"\\]*)*"(?:@[A-Za-z-]+|\^\^<[^<>\s]+>)?'
+_LITERAL = (
+    r'"[^"\\]*(?:\\.[^"\\]*)*"'
+    r"(?:@[A-Za-z-]+|\^\^(?:<[^<>\s]+>|[A-Za-z][\w.-]*:[\w.-]+))?"
+)
 _TERM = rf"(?:{_IRI}|{_LITERAL}|(?:[A-Za-z][\w.-]*:[\w.-]+)|a)"
 _TRIPLE = re.compile(rf"^\s*({_TERM})\s+({_TERM})\s+({_TERM})\s*\.\s*$")
 
@@ -602,8 +605,20 @@ def _expand_term(term: str, prefixes: Mapping[str, str]) -> str:
     value = term.strip()
     if value == "a":
         return f"<{_TURTLE_KEYWORDS['a']}>"
-    if value.startswith("<") or value.startswith('"'):
+    if value.startswith('"'):
+        # A typed literal such as ``"0.9"^^xsd:double``: the export writes the
+        # datatype as a prefixed name, so it is expanded inside the literal.
+        head, separator, datatype = value.rpartition("^^")
+        if separator and not datatype.startswith("<"):
+            return f"{head}^^<{_expand_name(datatype, prefixes).strip('<>')}>"
         return value
+    if value.startswith("<"):
+        return value
+    return _expand_name(value, prefixes)
+
+
+def _expand_name(value: str, prefixes: Mapping[str, str]) -> str:
+    """A prefixed name expanded to ``<iri>``; unchanged when undeclared."""
     name, _sep, local = value.partition(":")
     namespace = prefixes.get(name)
     if namespace is None:

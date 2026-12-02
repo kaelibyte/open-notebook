@@ -127,6 +127,11 @@ python scripts/ontology/recovery.py rollback \
   --target snapshot:older
 ```
 
+`--target` is required. No supported operation clears a corpus' active
+snapshot: the publish route only moves the pointer to another staged snapshot,
+so a rollback that names no target cannot be performed and the command reports
+it as unsupported.
+
 A rollback is a *publication*, never a deletion and never a re-publish: the
 publish route only accepts a snapshot that is still `staged`
 (`repository._snapshot_is_staged`), so posting it for a snapshot that was

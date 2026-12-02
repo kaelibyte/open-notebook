@@ -684,13 +684,24 @@ def snapshot_rollback_plan(
         },
     ]
     if target is None:
-        steps.append(
-            {
-                "action": "deactivate without a target: publish no snapshot",
-                "effect": "Search and Ask fall back to ordinary retrieval for this "
-                "corpus; no snapshot record is changed",
-            }
-        )
+        # There is no supported way to clear a corpus' active pointer: the
+        # publish route only ever moves it to another staged snapshot, and
+        # nothing else writes it. A plan that promised fallback to ordinary
+        # retrieval would leave the unwanted release in force, so this case is
+        # reported as unsupported rather than described as a procedure.
+        return {
+            "corpus_id": corpus_id,
+            "current_active": current_active,
+            "target": None,
+            "supported": False,
+            "steps": [],
+            "destructive": False,
+            "reason": (
+                "no supported operation clears a corpus' active snapshot; name "
+                "the earlier snapshot to stage and publish instead"
+            ),
+            "note": "A rollback must name the snapshot to return to.",
+        }
     else:
         steps.extend(
             [
@@ -724,6 +735,7 @@ def snapshot_rollback_plan(
         "corpus_id": corpus_id,
         "current_active": current_active,
         "target": target,
+        "supported": True,
         "steps": steps,
         "destructive": False,
         "note": (

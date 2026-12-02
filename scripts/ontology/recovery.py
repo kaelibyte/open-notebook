@@ -44,14 +44,13 @@ def feature_off(args: argparse.Namespace) -> int:
 
 
 def rollback(args: argparse.Namespace) -> int:
-    emit(
-        recovery.snapshot_rollback_plan(
-            corpus_id=args.corpus,
-            current_active=args.current,
-            target=args.target,
-        )
+    plan = recovery.snapshot_rollback_plan(
+        corpus_id=args.corpus,
+        current_active=args.current,
+        target=args.target,
     )
-    return 0
+    emit(plan)
+    return 0 if plan.get("supported") else 2
 
 
 def _effective_live_url() -> str | None:
