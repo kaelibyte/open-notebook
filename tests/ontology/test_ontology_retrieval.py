@@ -702,3 +702,43 @@ def test_candidacy_requires_the_claim_and_its_revision_approved(corpus):
     approved = _applicability_row(corpus, assertion)
     assert approved["candidate"] is False
     assert approved["review_state"] == "approved"
+
+
+def _edition_iri(key: str) -> str:
+    return f"urn:racn:ontology_edition/{key.partition(':')[2]}"
+
+
+def test_a_requirement_invokes_an_edition_through_its_canonical_iri(corpus):
+    # The normalizer stages a reference's target as a urn:racn: IRI, never as
+    # a printed designation: that is how the 2015 edition's requirements are
+    # recognized as invoking it.
+    view = dbsupport.run(retrieval._view(_scope(corpus)))
+    editions = {
+        str(row.get("key") or row.get("id")): row
+        for row in view.table("ontology_edition")
+    }
+    edition = next(
+        key for key, row in editions.items() if "2015" in str(row.get("label"))
+    )
+    evidence = view.table("ontology_evidence")
+    found = retrieval._claim_rows_for_edition(
+        view, "ISO 1402:2015", evidence, "edition", editions=editions
+    )
+    assert found
+    # The IRI of the edition itself is also a usable designation: it names the
+    # record, so every requirement of that edition is matched.
+    by_iri = retrieval._claim_rows_for_edition(
+        view, _edition_iri(edition), evidence, "edition", editions=editions
+    )
+    assert {row.evidence_id for row in found} <= {row.evidence_id for row in by_iri}
+
+
+def test_exact_targets_keep_their_reading_order(corpus):
+    registry = _retrieve(corpus, "ISO 1402:2015 requirements")
+    exact = [row for row in registry.rows if row.tier == "edition"]
+    assert len(exact) > 1
+    # The target's rows exit in the order the corpus lists them, which for
+    # this edition is page order: ties never reverse it.
+    pages = [row.page for row in exact]
+    assert all(page is not None for page in pages)
+    assert pages == sorted(pages)  # type: ignore[type-var]

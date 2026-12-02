@@ -405,3 +405,12 @@ async def test_prepare_judges_the_models_the_request_selected(monkeypatch, ontol
         final_answer_model=models[2],
     )
     assert seen == [models]
+
+
+def test_a_measured_decimal_is_not_a_clause_reference():
+    parse = ask_ontology.retrieval.parse_condition
+    # "4.2 bar" is a pressure; "4.2" alone or "clause 4.2" is a clause.
+    assert parse("Can the hose withstand 4.2 bar?").clauses == ()
+    assert parse("is 4.2 °C within the limit?").clauses == ()
+    assert parse("what does 4.3.2 require?").clauses == ("4.3.2",)
+    assert parse("clause 4.2").clauses == ("4.2",)

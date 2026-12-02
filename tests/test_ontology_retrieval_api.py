@@ -9,6 +9,7 @@ report. Retrieval itself is covered against a real SurrealDB in
 """
 
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -402,3 +403,46 @@ def test_the_evidence_routes_require_the_scope(client):
     # The route only exists while ontology mode is enabled; either it is
     # absent or it reports the scope error, never an unscoped read.
     assert response.status_code in (404, 400)
+
+
+# --------------------------------------------------------------------------
+# Round-3 review findings, each as a regression test
+
+
+@pytest.mark.asyncio
+async def test_ontology_ask_without_vectors_needs_no_embedding_model(enabled):
+    from open_notebook.ai.models import DefaultModels
+
+    received: list[bool] = []
+
+    async def guard(strategy, answer, final, settings=None, *, require_embedding=True):
+        received.append(require_embedding)
+        if require_embedding:
+            raise ConfigurationError("Ask requires a default embedding model")
+
+    defaults = SimpleNamespace(default_embedding_model=None)
+
+    async def get_model(model_id):
+        return _model(model_id)
+
+    with (
+        patch.object(
+            DefaultModels, "get_instance", new=AsyncMock(return_value=defaults)
+        ),
+        patch("api.routers.search.Model.get", new=get_model),
+        patch("api.routers.search.guard_ask_models", new=guard),
+        patch("api.routers.search.prepare", new=AsyncMock(return_value=None)),
+    ):
+        # A keyword-and-graph ontology Ask does not need an embedding model.
+        await _prepare_ask_for_test(_ask_body())
+        # One that selects vector discovery does.
+        with pytest.raises(ConfigurationError, match="embedding"):
+            await _prepare_ask_for_test(_ask_body(vector=True))
+    assert received == [False, True]
+
+
+async def _prepare_ask_for_test(body: dict):
+    from api.models import AskRequest
+    from api.routers.search import _prepare_ask
+
+    return await _prepare_ask(AskRequest(**body))

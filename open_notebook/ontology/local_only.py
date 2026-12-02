@@ -328,8 +328,15 @@ async def guard_ask_models(
     answer_model: Any,
     final_answer_model: Any,
     settings: OntologySettings | None = None,
+    *,
+    require_embedding: bool = True,
 ) -> None:
-    """Validate Ask's selected language models and its default embedding model."""
+    """Validate Ask's selected language models and its default embedding model.
+
+    ``require_embedding`` is false for an ontology Ask that does not select
+    vector discovery: that workflow reads the corpus without an embedding
+    model, so a deployment without one must not refuse it.
+    """
     settings = _settings(settings)
     if not settings.enabled:
         return
@@ -348,6 +355,8 @@ async def guard_ask_models(
     defaults = await DefaultModels.get_instance()
     embedding_id = defaults.default_embedding_model
     if not embedding_id:
+        if not require_embedding:
+            return
         raise ConfigurationError("Ask requires a default embedding model")
     try:
         embedding_model = await Model.get(embedding_id)

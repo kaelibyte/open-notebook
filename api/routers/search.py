@@ -210,7 +210,12 @@ async def _prepare_ask(ask_request: AskRequest):
     # In ontology mode, reject a request model the deployment's policy does not
     # allow before the streaming response starts, where the error would only
     # reach the client as an in-band event.
-    await guard_ask_models(strategy_model, answer_model, final_answer_model)
+    await guard_ask_models(
+        strategy_model,
+        answer_model,
+        final_answer_model,
+        require_embedding=ontology is None or ontology.vector,
+    )
 
     if ontology is not None:
         await prepare(

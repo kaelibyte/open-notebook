@@ -88,7 +88,7 @@ _WORD = re.compile(r"[^\W_]+(?:[.\-:][^\W_]+)*", re.UNICODE)
 #: (``does ISO`` in "What does ISO 1402:2019 require?") is not swallowed.
 _STANDARD_WORDS = (
     "ISO|IEC|EN|DIN|BS|ANSI|ASTM|ASME|UL|CSA|JIS|GB|SAE|MIL|NF|UNI|NEN|"
-    "VDE|SIS|SFS|NBN|SN|MSZ|STN|GOST|KS|IS|SAA|CAN|ABNT|EN\s+ISO"
+    r"VDE|SIS|SFS|NBN|SN|MSZ|STN|GOST|KS|IS|SAA|CAN|ABNT|EN\s+ISO"
 )
 _DESIGNATION = re.compile(
     # Consecutive standard prefixes are one family ("DIN EN 853",
@@ -104,6 +104,22 @@ _CLAUSE = re.compile(
     r"(?P<clause>\d+(?:\.\d+){1,5})\b",
     re.IGNORECASE,
 )
+#: A dotted number followed by an engineering unit is a measurement, never a
+#: clause number.
+_UNITS = (
+    r"bar\.g|mbar|kpa|mpa|bar|psi|pa|nm|kn|n|kg|mg|g|mm|cm|km|m|in|inch|inches|"
+    r"hrs?|hours?|h|mins?|minutes?|s|secs?|seconds?|days?|years?|"
+    r"\u00b0c|degc|c|\u00b0f|degf|f|k|kv|mv|v|ma|a|kw|mw|w|khz|mhz|hz|"
+    r"%|ml|l|liters?|litres?|rpm|ph|ohm|db|dn|ppm|ppb|parts"
+)
+#: A dotted number followed by an engineering unit is a measurement, never a
+#: clause number.
+_MEASUREMENT_UNIT = re.compile(
+    r"^\s+(?:" + _UNITS + r")(?![a-z0-9])", re.IGNORECASE | re.ASCII
+)
+#: A bare dotted number and what follows it, up to the end of the sentence.
+_IMPLICIT_CLAUSE = re.compile(r"(?<![\w.])(?P<clause>\d+(?:\.\d+){1,5})\b(.*)")
+
 _CITATION = re.compile(r"\[((?:evidence:)?ontology_evidence:[0-9A-Za-z_-]+)\]")
 
 #: Words that name a requirement rather than its subject.
@@ -214,10 +230,14 @@ def parse_condition(query: str) -> Condition:
         if clause not in clauses:
             clauses.append(clause)
     if not clauses:
-        # A bare dotted number is a clause reference when it has no unit or
-        # range around it: "what does 4.3.2 require".
-        for token in _WORD.findall(text):
-            if re.fullmatch(r"\d+(?:\.\d+){1,5}", token) and token not in clauses:
+        # A bare dotted number is a clause reference when no unit follows it:
+        # "what does 4.3.2 require" is a clause, "4.2 bar" is a measurement.
+        for match in _IMPLICIT_CLAUSE.finditer(text):
+            token = match.group("clause")
+            rest = re.split(r"[.?!;]", match.group(2), maxsplit=1)[0]
+            if _MEASUREMENT_UNIT.match(rest):
+                continue
+            if token not in clauses:
                 clauses.append(token)
     return Condition(editions=tuple(editions), clauses=tuple(clauses))
 
@@ -1046,8 +1066,8 @@ class _Ranker:
             self.candidates,
             key=lambda item: (
                 _TIER_BONUS.get(item.tier, 0.0),
-                item.key if item.exact else item.score,
-                item.key if not item.exact else 0,
+                item.score,
+                -item.key,
             ),
             reverse=True,
         )
@@ -1393,22 +1413,39 @@ def _claim_rows_for_edition(
     # The names a claim may use for this edition: its own printed designation,
     # its key and IRI, and the family it belongs to. A *sibling* edition's
     # names or its shared family name must not match, or one edition's
-    # requirements would answer for another's.
+    # requirements would answer for another's. A ``urn:racn:`` IRI names its
+    # record by key, whatever designation the question used.
     names: set[str] = set()
+    keys: set[str] = set()
+    family_names: set[str] = set()
 
     def belongs(edition: str | None) -> bool:
         if not edition:
             return False
         printed = _loose(edition)
+        if printed in keys:
+            return True
         return printed == wanted or printed.startswith(wanted) or printed in names
 
+    named_by_iri = designation.startswith("urn:racn:") or designation.startswith(
+        "ontology_edition:"
+    )
     for key, edition_row in (editions or {}).items():
         candidate_names = {_loose(name) for name in _edition_names(key, edition_row)}
-        if wanted in candidate_names or _loose(key) == wanted:
+        if named_by_iri or wanted in candidate_names or _loose(key) == wanted:
             names.update(candidate_names)
+            keys.add(_loose(key))
             family = _text(_mapping(edition_row.get("metadata")).get("family"))
             if family:
-                names.add(_loose(family))
+                family_names.add(_loose(family))
+    names |= family_names
+    if designation.startswith("urn:racn:") or designation.startswith(
+        "ontology_edition:"
+    ):
+        # The question named the record itself: its key is the match.
+        identifier = _loose(designation).removeprefix("urnracnontologyedition")
+        keys |= {key for key in map(_loose, editions or {}) if identifier in key}
+        keys.add(_loose(designation))
     invoked: set[str] = set()
     for assertion in view.table("ontology_assertion"):
         identifier = str(assertion.get("key") or assertion.get("id"))
@@ -1418,12 +1455,30 @@ def _claim_rows_for_edition(
         edition = _text(_mapping(revision.get("metadata")).get("edition"))
         if belongs(edition):
             invoked.add(str(revision.get("assertion") or revision.get("assertion_key")))
+    #: The IRI every held edition of this designation exports under.
+    iri = _loose(_edition_iri(designation))
+    iri_names = {_loose(_edition_iri(key)) for key in (editions or {})} | {iri}
     for reference in view.table("ontology_reference"):
-        target = _loose(reference.get("target_iri"))
+        # A reference stages its target as a canonical ``urn:racn:`` IRI; the
+        # designation it was written as is kept on the resolution or, for an
+        # earlier record, on the reference itself.
+        candidates = {
+            _loose(reference.get("target_iri")),
+            _loose(reference.get("designation")),
+            _loose(_mapping(reference.get("resolution")).get("designation")),
+        }
         resolution = _mapping(reference.get("resolution"))
-        candidates = {target} | {_loose(name) for name in _resolution_names(resolution)}
+        if isinstance(reference.get("resolution"), str):
+            # An older record stores only the resolution's status.
+            resolution = {"status": reference["resolution"]}
+        candidates |= {_loose(name) for name in _resolution_names(resolution)}
         candidates.discard("")
-        if candidates & ({wanted} | names):
+        matched = bool(candidates & ({wanted} | names))
+        if not matched:
+            matched = any(
+                candidate in iri_names or candidate == iri for candidate in candidates
+            )
+        if matched:
             owner = repository._as_id(reference.get("from_assertion")) or str(
                 reference.get("from_assertion_key") or ""
             )
