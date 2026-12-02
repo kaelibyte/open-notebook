@@ -4,11 +4,81 @@ Handles version comparison, GitHub version fetching, and package version managem
 """
 
 from importlib.metadata import PackageNotFoundError, version
+from typing import Optional
 from urllib.parse import urlparse
 
 import requests  # type: ignore
 import tomli
 from packaging.version import parse as parse_version
+
+# The repository this build tracks for updates. The fork publishes its own
+# releases, so the check must not answer with an upstream version the fork
+# never published.
+UPDATE_REPOSITORY_URL = "https://github.com/kaelibyte/open-notebook"
+
+
+def parse_released_version(publishing_data: dict) -> str:
+    """
+    Read the version out of the release data a public repository publishes.
+
+    The data carries the release configuration this repository ships and the
+    version of the ``pyproject.toml`` it released, so a reader learns what was
+    published without fetching anything from a private repository.
+
+    Args:
+        publishing_data (dict): Parsed ``version.json`` contents
+
+    Returns:
+        str: The published version string
+
+    Raises:
+        KeyError: If the data does not carry a version
+        ValueError: If the published version is not a usable version string
+    """
+    version_str = publishing_data.get("version")
+    if not isinstance(version_str, str) or not version_str.strip():
+        raise KeyError("Version not found in published version data")
+
+    version_str = version_str.strip()
+    try:
+        parse_version(version_str)
+    except Exception as e:
+        raise ValueError(f"Invalid published version '{version_str}': {e}") from e
+
+    return version_str
+
+
+async def get_published_version_async(
+    version_url: str, headers: Optional[dict] = None
+) -> str:
+    """
+    Fetch the version this build publishes from a JSON file reachable without
+    repository access (async).
+
+    This is what the update check uses: unlike the ``pyproject.toml`` readers
+    below, it only needs a public URL, so a private repository can publish its
+    own releases.
+
+    Args:
+        version_url (str): URL of the published ``version.json``
+        headers (dict, optional): Extra request headers, e.g. an
+            ``Authorization`` token for a private repository
+
+    Returns:
+        str: The published version string
+
+    Raises:
+        httpx.HTTPStatusError: If the file cannot be fetched
+        KeyError: If the file does not carry a version
+        ValueError: If the published version is not a usable version string
+    """
+    import httpx
+
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.get(version_url, headers=headers)
+        response.raise_for_status()
+
+    return parse_released_version(response.json())
 
 
 async def get_version_from_github_async(repo_url: str, branch: str = "main") -> str:
