@@ -1,5 +1,5 @@
 import operator
-from typing import Annotated, List
+from typing import Annotated, Any, List
 
 from ai_prompter import Prompter
 from langchain_core.output_parsers.pydantic import PydanticOutputParser
@@ -60,6 +60,15 @@ class ThreadState(TypedDict):
     # Optional notebook scope: when non-empty, every search the strategy fans
     # out runs only against sources/notes linked to these notebooks (#574, #87).
     notebook_ids: list
+    # Ontology retrieval (issue #23): the corpus and snapshot the answer must
+    # read, and whether optional vector discovery runs. ``ontology_registry``
+    # is the request's evidence, filled by the ontology graph below.
+    corpus_id: str
+    snapshot_id: str
+    vector: bool
+    limit: int
+    ontology_registry: dict
+    ontology_evidence: dict
 
 
 async def call_model_with_messages(state: ThreadState, config: RunnableConfig) -> dict:
@@ -201,3 +210,31 @@ agent_state.add_edge("provide_answer", "write_final_answer")
 agent_state.add_edge("write_final_answer", END)
 
 graph = agent_state.compile()
+
+
+# The ontology Ask graph (#23): the same strategy stage, then scoped ontology
+# retrieval instead of the vector fan-out, then the citation check. It is a
+# separate compilation so the ordinary graph is untouched for every caller that
+# does not ask for ontology mode. The import is deferred: ``ask_ontology``
+# imports this module's state type and token budget, so building the graph at
+# import time here would be a cycle.
+_ONTOLOGY_GRAPH: list[Any] = [None]
+
+
+def ontology_graph() -> Any:
+    """Build the ontology Ask graph for one request."""
+    if _ONTOLOGY_GRAPH[0] is None:
+        from open_notebook.graphs import ask_ontology
+
+        builder = StateGraph(ThreadState)
+        builder.add_node("agent", call_model_with_messages)
+        builder.add_node("retrieve", ask_ontology.retrieve)
+        builder.add_node("write_ontology_answer", ask_ontology.write_ontology_answer)
+        builder.add_node("verify", ask_ontology.verify)
+        builder.add_edge(START, "agent")
+        builder.add_edge("agent", "retrieve")
+        builder.add_edge("retrieve", "write_ontology_answer")
+        builder.add_edge("write_ontology_answer", "verify")
+        builder.add_edge("verify", END)
+        _ONTOLOGY_GRAPH[0] = builder.compile()
+    return _ONTOLOGY_GRAPH[0]

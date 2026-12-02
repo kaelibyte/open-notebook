@@ -34,11 +34,39 @@ exact `-f deploy/ontology/docker-compose.yml` path; do not add another `-f`.
   Tesseract, so add one to the image or import text-layer PDFs with `none`),
   and legacy DOC/RTF needs `OPEN_NOTEBOOK_ONTOLOGY_OFFICE_CONVERTER`.
 - Imported Sources can be read as text in the app, but the UI does not open a
-  page, clause or table cell yet, and the original cannot be downloaded. The
-  reviewed applicability matrix, exact evidence viewer and verified publication
-  are later deliverables under #16 (query scope #24, hosted retrieval and Ask
-  #23). Publication routes still return `501` and the snapshot exporter is
+  page, clause or table cell yet. Scoped ontology Search and Ask are available
+  through the API (`retrieval_mode: "ontology"`), and `GET
+  /api/ontology/evidence/{id}` with `/asset` serves exactly the cited page,
+  clause or table. The Requirements workspace that puts those pieces in the UI
+  is #24. Publication routes are implemented (#21); the snapshot exporter is
   internal (#31).
+
+## Hosted-enabled override
+
+The default profile above permits no external egress. A deployment that must
+answer with hosted language or embedding models adds the override:
+
+```bash
+docker compose --env-file .env --env-file .env.hosted \
+  -f docker-compose.yml -f docker-compose.hosted.yml up -d
+```
+
+It sets `OPEN_NOTEBOOK_ONTOLOGY_HOSTED_MODELS=true`, joins the API and worker
+to one `egress` bridge network, and changes nothing else: the protected
+networks stay internal, the frontend gets no egress, the image flags that
+disable Marker, Docling and Crawl4AI and the local parser allowlist are
+inherited, and the verifier stays a read-only local mount. List the model and
+embedding origins in `.env.hosted` (`OPEN_NOTEBOOK_ONTOLOGY_MODEL_ENDPOINTS`,
+`OPEN_NOTEBOOK_ONTOLOGY_EMBEDDING_ENDPOINTS`, and the provider's own
+`*_BASE_URL`), provide the provider credential in Manage → Models or the
+provider's key to both services, and validate the resolved model with
+`python scripts/ontology/validate_compose.py --hosted < resolved.json`.
+Scope is applied before anything is sent: only the question, the strategy
+terms and the bounded evidence of the selected notebooks and the pinned
+snapshot reach a model, and embeddings receive only that evidence's text.
+
+Keyword and graph retrieval work without an embedding model, so an offline
+deployment can import, search and ask without any hosted connection.
 
 An internal network blocks outbound routing, not connections between services
 on that network. The application allowlist must still reject an unapproved

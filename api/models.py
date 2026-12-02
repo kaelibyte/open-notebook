@@ -73,12 +73,43 @@ class SearchRequest(NotebookScopeMixin):
     minimum_score: float = Field(
         0.2, description="Minimum score for vector search", ge=0, le=1
     )
+    # Opt-in ontology retrieval (#23): the corpus and the pinned snapshot the
+    # results are read from. Keyword and vector search ignore these.
+    retrieval_mode: Literal["text", "vector", "ontology"] = Field(
+        "text",
+        description="Retrieval mode; 'ontology' reads the published ontology snapshot",
+    )
+    corpus_id: Optional[str] = Field(
+        None, description="Ontology corpus to read (required for ontology mode)"
+    )
+    snapshot_id: Optional[str] = Field(
+        None, description="Snapshot to pin; it must be the corpus' active snapshot"
+    )
+    vector_discovery: bool = Field(
+        False, description="Ontology mode: also run optional embedding discovery"
+    )
 
 
 class SearchResponse(BaseModel):
     results: List[Dict[str, Any]] = Field(..., description="Search results")
     total_count: int = Field(..., description="Total number of results")
     search_type: str = Field(..., description="Type of search performed")
+    ontology: Optional[Dict[str, Any]] = Field(
+        None,
+        description="Ontology retrieval: snapshot, evidence registry, applicability",
+    )
+
+
+class OntologyAskOptions(BaseModel):
+    """What an Ask request sends when it asks the ontology (#23)."""
+
+    mode: Literal["ontology"] = Field("ontology", description="The retrieval mode")
+    corpus_id: Optional[str] = Field(None, description="Ontology corpus to read")
+    snapshot_id: Optional[str] = Field(
+        None, description="Snapshot to pin; it must be the corpus' active snapshot"
+    )
+    vector: bool = Field(False, description="Also run optional embedding discovery")
+    limit: int = Field(10, description="Evidence records to retrieve", ge=1, le=50)
 
 
 class AskRequest(NotebookScopeMixin):
@@ -86,11 +117,68 @@ class AskRequest(NotebookScopeMixin):
     strategy_model: str = Field(..., description="Model ID for query strategy")
     answer_model: str = Field(..., description="Model ID for individual answers")
     final_answer_model: str = Field(..., description="Model ID for final answer")
+    # Either flat fields or one nested object selects ontology retrieval; both
+    # are accepted so a client does not have to guess the shape.
+    retrieval_mode: Literal["text", "vector", "ontology"] = Field(
+        "text",
+        description="Retrieval mode; 'ontology' answers from the ontology snapshot",
+    )
+    corpus_id: Optional[str] = Field(
+        None, description="Ontology corpus to read (required for ontology mode)"
+    )
+    snapshot_id: Optional[str] = Field(
+        None, description="Snapshot to pin; it must be the corpus' active snapshot"
+    )
+    vector: bool = Field(
+        False, description="Ontology mode: also run optional embedding discovery"
+    )
+    limit: int = Field(10, description="Evidence records to retrieve", ge=1, le=50)
+    ontology: Optional[OntologyAskOptions] = Field(
+        None, description="Ontology Ask options, as an alternative to the flat fields"
+    )
+
+    @property
+    def ontology_options(self) -> Optional[OntologyAskOptions]:
+        if self.ontology is not None:
+            merged = self.ontology.model_copy(
+                update={
+                    "corpus_id": self.ontology.corpus_id or self.corpus_id,
+                    "snapshot_id": self.ontology.snapshot_id or self.snapshot_id,
+                    "vector": self.ontology.vector or self.vector,
+                    "limit": self.ontology.limit if self.limit == 10 else self.limit,
+                }
+            )
+            return merged
+        if self.retrieval_mode != "ontology":
+            return None
+        return OntologyAskOptions(
+            corpus_id=self.corpus_id,
+            snapshot_id=self.snapshot_id,
+            vector=self.vector,
+            limit=self.limit,
+        )
+
+
+class OntologyEvidenceReport(BaseModel):
+    """Evidence an ontology Ask answered from, with its pinned snapshot."""
+
+    model_config = ConfigDict(extra="allow")
+
+    evidence_ids: List[str] = Field(default_factory=list)
+    snapshot_id: Optional[str] = None
+    snapshot_key: Optional[str] = None
+    corpus: Optional[str] = None
+    rejected_citations: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class AskResponse(BaseModel):
     answer: str = Field(..., description="Final answer from the knowledge base")
     question: str = Field(..., description="Original question")
+    ontology: Optional[Dict[str, Any]] = Field(
+        None,
+        description="Ontology Ask: evidence IDs, snapshot and applicability, "
+        "separate from the model's prose",
+    )
 
 
 # Models API models

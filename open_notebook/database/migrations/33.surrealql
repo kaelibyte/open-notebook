@@ -1,0 +1,32 @@
+-- Migration 33: recorded ontology retrieval runs (issue #23, step 7/9)
+--
+-- Additive only.
+--
+--   * `ontology_retrieval_run` records one ontology Search or Ask invocation:
+--     the corpus, the pinned snapshot, the caller's notebook scope, the query,
+--     the mode and the evidence IDs it emitted. It is what makes an answer
+--     auditable next to the snapshot it was read from, and it is what both Ask
+--     routes read back so streaming and simple Ask report the same evidence
+--     and the same snapshot. The record holds keys and digests only, never
+--     evidence text or a source path.
+
+DEFINE TABLE IF NOT EXISTS ontology_retrieval_run SCHEMAFULL TYPE NORMAL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS key ON TABLE ontology_retrieval_run TYPE string;
+DEFINE FIELD IF NOT EXISTS run_id ON TABLE ontology_retrieval_run TYPE string;
+DEFINE FIELD IF NOT EXISTS corpus ON TABLE ontology_retrieval_run TYPE record<ontology_corpus>;
+DEFINE FIELD IF NOT EXISTS corpus_key ON TABLE ontology_retrieval_run TYPE string;
+DEFINE FIELD IF NOT EXISTS snapshot ON TABLE ontology_retrieval_run TYPE record<ontology_snapshot>;
+DEFINE FIELD IF NOT EXISTS snapshot_key ON TABLE ontology_retrieval_run TYPE string;
+DEFINE FIELD IF NOT EXISTS scope ON TABLE ontology_retrieval_run TYPE array<record<notebook>>;
+DEFINE FIELD IF NOT EXISTS notebook_keys ON TABLE ontology_retrieval_run TYPE array<string>;
+DEFINE FIELD IF NOT EXISTS query ON TABLE ontology_retrieval_run TYPE string;
+DEFINE FIELD IF NOT EXISTS mode ON TABLE ontology_retrieval_run TYPE string;
+DEFINE FIELD IF NOT EXISTS binding_generation ON TABLE ontology_retrieval_run TYPE int DEFAULT 0;
+DEFINE FIELD IF NOT EXISTS evidence_ids ON TABLE ontology_retrieval_run TYPE array<string>;
+DEFINE FIELD IF NOT EXISTS exit_target ON TABLE ontology_retrieval_run TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS retrieval_sha256 ON TABLE ontology_retrieval_run TYPE string;
+DEFINE FIELD IF NOT EXISTS citation_issues ON TABLE ontology_retrieval_run TYPE option<array<string>>;
+DEFINE FIELD IF NOT EXISTS created ON TABLE ontology_retrieval_run TYPE datetime DEFAULT time::now() VALUE $before OR time::now();
+DEFINE FIELD IF NOT EXISTS updated ON TABLE ontology_retrieval_run TYPE datetime DEFAULT time::now() VALUE time::now();
+DEFINE INDEX IF NOT EXISTS ontology_retrieval_run_key ON TABLE ontology_retrieval_run FIELDS corpus, run_id UNIQUE;
+DEFINE INDEX IF NOT EXISTS ontology_retrieval_run_snapshot ON TABLE ontology_retrieval_run FIELDS snapshot;

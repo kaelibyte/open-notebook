@@ -84,11 +84,25 @@ Startup logs one warning listing the failing check IDs when the mode is enabled 
 | Two decisions race on one review version, the corpus pointer moved, or the binding generation changed | `409` |
 | The review cannot be approved or the publication is refused: a required check is incomplete, a conclusion or assertion was not acknowledged, or the approved binding changed | `409` with the gate problems |
 
-## Local-only processing
+## Model policy: strict-local and hosted-enabled
+
+The feature flag and the model transport policy are separate decisions. `OPEN_NOTEBOOK_ONTOLOGY_ENABLED` turns the ontology routes on; `OPEN_NOTEBOOK_ONTOLOGY_HOSTED_MODELS` decides which model endpoints ontology **language and embedding** work may call. Both settings are enforced in the API and the worker.
 
 The policy lives in `open_notebook/ontology/` and is shared by the API and worker. It applies to every flow that can read a source, not only the ontology routes. A guard runs before a client is constructed and judges the **effective endpoint** the client will call against a role-specific allowlist, so an unapproved endpoint is never contacted and the caller gets a typed `ConfigurationError` (`422` from the API, a failed job in the worker). The provider's name is not the test: a hosted-provider client pointed at an approved self-hosted endpoint is allowed, and a local provider whose client would reach a public service is not.
 
-Selecting a hosted model in ontology mode is therefore not rejected by name. It is rejected only when the endpoint that model's client resolves to is outside the allowlist. The protected Compose profile adds a second, independent layer: it removes external egress from the containers, so anything not on the internal network cannot be reached even if it were allowlisted. Whether a deployment may use a hosted model for ontology retrieval and Ask is an open policy question tracked in [#23](https://github.com/kaelibyte/open-notebook/issues/23); until it lands, treat hosted models as unsupported for ontology work and keep the protected profile's internal-only networks. Document parsing (below) and Open Ontologies verification stay local in every configuration.
+| Setting | Language and embedding clients | Parser, speech-to-text, text-to-speech | Open Ontologies verifier |
+|---|---|---|---|
+| `OPEN_NOTEBOOK_ONTOLOGY_HOSTED_MODELS` unset or false (strict-local, the protected deployment) | Endpoint allowlist, exactly as before | Endpoint allowlist | Local executable, digest-pinned |
+| `OPEN_NOTEBOOK_ONTOLOGY_HOSTED_MODELS=true` (hosted-enabled deployment) | Open Notebook's own provider and credential selection: a model is used if it is configured with a credential or provider key | Endpoint allowlist, unchanged | Local executable, digest-pinned |
+
+A value that is neither true nor false records `hosted_models` as a configuration error and keeps strict-local.
+
+- **What the hosted policy changes.** Ontology Search, both Ask routes, the Ask strategy/answer/final models and the optional vector-discovery embedding call use the configured models as any other Open Notebook flow would. A hosted model is selected through the configured model or the configured default; nothing about the provider's name is special.
+- **What it never changes.** Document parsing stays local in every deployment: the parser allowlist, the local OCR engines and the refusal of MinerU, Firecrawl, Jina, Docling vision endpoints, remote Crawl4AI and YouTube are unaffected. Speech-to-text and text-to-speech clients are judged by the model allowlist in both settings, because they process content rather than answer ontology questions. The verifier is a local digest-pinned executable in both; its status never depends on a model.
+- **What still reaches a model.** Ontology retrieval applies the corpus and notebook scope first, and only the bounded, scoped evidence is assembled into the Ask prompt. A hosted deployment therefore sends the selected evidence passages, the question and the strategy terms, never the whole corpus and never a file. Embedding calls receive only the scoped evidence text.
+- **Readiness.** `ask_models_local` and `ask_embedding_local` report whether the configured default models are usable **under the deployment's own policy**. With the hosted policy, a configured hosted default makes them true. Keyword and graph retrieval work without an embedding model, so a corpus can be searched and asked about with no embedding model at all; only vector discovery and the ordinary (non-ontology) Ask need one.
+
+The protected Compose profile (`deploy/ontology/`) adds a second, independent layer: it removes external egress from the containers and keeps the internal-only networks, so even a hosted-enabled policy cannot reach a public service there. A separate hosted-enabled profile that permits connections to configured model endpoints from the API and worker is described in [Hosted-enabled deployment](#hosted-enabled-deployment).
 
 ### Endpoints
 
@@ -125,9 +139,54 @@ Podcast outline/transcript language models and every voice model are checked at 
 
 ### Ask
 
-Both Ask endpoints validate the request's three selected models and its effective embedding model before the graph or the streaming response starts, so an unapproved endpoint fails before any content is sent. An unrelated default model does not block a request that does not use it; the models the request actually selects are what the guard judges.
+Both Ask endpoints validate the request's three selected models before the graph or the streaming response starts, so a model the deployment's policy does not allow fails before any content is sent. An unrelated default model does not block a request that does not use it; the models the request actually selects are what the guard judges. The embedding model is required by the ordinary Ask and by ontology Ask only when vector discovery is selected.
 
-`GET /api/ontology/readiness` reports `ask_models_local` and `ask_embedding_local` for the **configured defaults**, not for a particular request. Readiness is a hint; the request-time check is the authority. Hosted ontology Search and Ask, and the deployment profile that would allow them with scoped inputs, are pending under [#23](https://github.com/kaelibyte/open-notebook/issues/23).
+`GET /api/ontology/readiness` reports `ask_models_local` and `ask_embedding_local` for the **configured defaults**, not for a particular request. Readiness is a hint; the request-time check is the authority.
+
+## Search and Ask over the ontology
+
+Search and both Ask routes opt into ontology retrieval per request. Nothing changes for a request that does not ask for it.
+
+### What a request needs
+
+- **The feature on.** `OPEN_NOTEBOOK_ONTOLOGY_ENABLED` must be true. With it off, an ontology request is `400` and the ontology routes stay absent.
+- **The corpus.** `corpus_id` names the ontology corpus. It is mandatory: the selected notebooks belong to any number of corpora, so they cannot name one by themselves.
+- **The notebooks.** `notebook_ids` must name at least one notebook. An empty scope is refused rather than read as "every notebook".
+- **The snapshot, optional.** `snapshot_id` may pin a snapshot, and it must be the corpus' **active, published** snapshot. Without it the active snapshot is pinned. A staged or superseded snapshot is never read, because answering from it would cite what no longer governs.
+
+### What retrieval does
+
+1. The corpus, the notebooks and the pinned snapshot are resolved first, and the snapshot's records are read **through the live notebook scope**. Scope is applied before any ranking, and every graph hop (a typed reference from one claim, the edition a reference names, the evidence of a neighbour) re-checks it. A statement that a source was deleted, its file replaced or its notebook unlinked therefore removes access immediately.
+2. The query is read for an exact target: an edition designation the corpus holds (`ISO 1402:2019`, or a family such as `ISO 1402`), or a clause (`clause 4.3.2`). The requirements that invoke that edition, or the passages printed at that clause, exit first. A designation the corpus does not hold is reported as `missing` in the response; a held sibling edition never stands in for it.
+3. Passage keyword hits follow, then requirements whose own statement matches, then a bounded graph expansion (at most two hops, at most four references per claim, at most two claims' evidence per hop).
+4. Vector discovery is optional (`vector_discovery` on Search, `vector` on Ask). It embeds the **scoped evidence text** with the configured embedding model and always ranks below every keyword and graph hit. Without a usable embedding model a request that selects it fails with a configuration error instead of silently skipping it.
+
+The request's own models are used through Open Notebook's configured providers. In a strict-local deployment those are the approved local endpoints; in a hosted-enabled deployment any configured provider, with the scope applied before any evidence reaches the model.
+
+### What the answer carries
+
+- **An evidence registry.** Each evidence record names its evidence ID, source ID, asset digest, edition, page, printed page label, clause, table / row / column or figure labels, and an optional normalized bounding box, plus its assertion and revision.
+- **Applicability, separate from the prose.** For every cited claim the answer carries the review state (a candidate is reported as a candidate), knowledge type, assertion kind, the edition it was read under, the conditions it states and the other requirements that state a condition on the same parameter. This is computed from the snapshot, never asked of the model.
+- **The snapshot.** The answer names the corpus, the pinned snapshot, the notebook scope and the binding generation it was read under.
+- **Checked citations.** An answer cites evidence as `[ontology_evidence:…]` (or the long form `[evidence:ontology_evidence:…]`). Every key is checked against that request's registry and its live binding before the answer is returned. A key that was never registered, or one whose source was deleted, unlinked or replaced since, is removed with its brackets and reported in `rejected_citations`. Citations to ordinary Open Notebook records (`[source:…]`) are left as they are.
+
+### Endpoints
+
+- `POST /api/search` with `retrieval_mode: "ontology"`, `corpus_id`, `notebook_ids` and optionally `snapshot_id` and `vector_discovery`. The response keeps `results` (the evidence IDs, in reference order), `total_count` and `search_type: "ontology"`, and adds `ontology` with the snapshot, scope, evidence, applicability and diagnostics. It needs the same app authentication as every other route; it does not need the operator credential.
+- `POST /api/search/ask` (streaming) and `POST /api/search/ask/simple` with `retrieval_mode: "ontology"` and the same fields (or one nested `ontology` object). The streaming events are unchanged; the final `complete` event adds `evidence`, and the simple response adds `ontology`. Both carry the same evidence IDs and the same snapshot for the same question. Streamed partial answers are one text event, because ontology Ask reads one evidence set instead of fanning out several vector searches.
+- `GET /api/ontology/evidence/{evidence_id}` with `corpus`, `notebook_ids` and optionally `snapshot_id` returns one evidence record, its citation and its live binding. An id outside the scope is a `404`, exactly as an id that names nothing.
+- `GET /api/ontology/evidence/{evidence_id}/asset` with the same parameters serves the original file the evidence was read from, from the read-only import root at the manifest key the import recorded, and only while the file's digest still matches the one the evidence was staged against. An imported Source has no uploaded copy, so this is what opens the exact page, clause or table behind a citation.
+
+### Limitations
+
+- Ontology Search does not search notes or ordinary Sources; it reads the corpus' evidence only.
+- Recognition is keyword, clause, edition and reference based. There is no fuzzy designator matching beyond spelling variants of the same designation (`ISO 1402:2019` and `ISO 1402 (2019)`), so a misspelled edition is reported as missing rather than guessed.
+- Vector discovery is a linear scan over the scoped evidence of one snapshot, intended for discovery rather than for large corpora.
+- Neither Ask route persists the run in this release's API surface; the evidence report is returned with the answer.
+
+### Hosted-enabled deployment
+
+`deploy/ontology/docker-compose.hosted.yml` is an override for the protected profile that keeps the parser and verifier protection but lets the API and worker reach the model endpoints the operator configures (`OPEN_NOTEBOOK_ONTOLOGY_MODEL_ENDPOINTS`, `OPEN_NOTEBOOK_ONTOLOGY_EMBEDDING_ENDPOINTS` and the provider's own base URL variables). It sets `OPEN_NOTEBOOK_ONTOLOGY_HOSTED_MODELS=true`; the model-policy ADR has the reasoning.
 
 ## Importing local files
 

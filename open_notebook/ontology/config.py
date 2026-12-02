@@ -112,6 +112,10 @@ class OntologySettings:
     ocr_languages: str | None = None
     ocr_min_chars_per_page: int = 32
     ocr_dpi: int = 200
+    #: Whether ontology workflows may use configured hosted model providers.
+    #: Off (the default) keeps the strict endpoint allowlist for language and
+    #: embedding calls; both values allow the configured local providers.
+    hosted_models: bool = False
     config_errors: tuple[str, ...] = ()
 
     @property
@@ -168,6 +172,25 @@ def _parse_enabled(errors: list[str]) -> bool:
     if value in _FALSE_VALUES:
         return False
     errors.append("enabled_flag")
+    return False
+
+
+def _parse_hosted_models(errors: list[str]) -> bool:
+    """Whether the hosted-model policy is on for ontology language/embedding work.
+
+    Unset keeps the protected, strict-local policy. Parser and verifier policy
+    never reads this value: document parsing and Open Ontologies verification
+    stay local in every deployment.
+    """
+    raw = os.getenv("OPEN_NOTEBOOK_ONTOLOGY_HOSTED_MODELS")
+    if raw is None:
+        return False
+    value = raw.strip().lower()
+    if value in _TRUE_VALUES:
+        return True
+    if value in _FALSE_VALUES:
+        return False
+    errors.append("hosted_models")
     return False
 
 
@@ -292,6 +315,8 @@ def get_ontology_settings() -> OntologySettings:
     ocr_dpi = _parse_positive_int("OPEN_NOTEBOOK_ONTOLOGY_OCR_DPI", "ocr_dpi", errors)
     office_converter, office_args, office_timeout = _parse_office(errors)
 
+    hosted_models = _parse_hosted_models(errors)
+
     operator_id = os.getenv("OPEN_NOTEBOOK_ONTOLOGY_OPERATOR_ID", "").strip() or None
     scratch_root = Path(
         os.getenv(
@@ -307,6 +332,7 @@ def get_ontology_settings() -> OntologySettings:
         model_endpoints=model_endpoints,
         embedding_endpoints=embedding_endpoints,
         parser_endpoints=parser_endpoints,
+        hosted_models=hosted_models,
         verifier_path=os.getenv("OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_PATH", "").strip()
         or None,
         verifier_sha256=digest,

@@ -1,5 +1,5 @@
 import json
-from typing import AsyncGenerator, List
+from typing import Any, AsyncGenerator, List, Optional
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
@@ -13,20 +13,96 @@ from open_notebook.domain.notebook import (
     vector_search,
 )
 from open_notebook.exceptions import (
+    ConfigurationError,
     DatabaseOperationError,
     InvalidInputError,
     OpenNotebookError,
 )
 from open_notebook.graphs.ask import graph as ask_graph
+from open_notebook.graphs.ask import ontology_graph
+from open_notebook.graphs.ask_ontology import prepare
 from open_notebook.ontology.local_only import guard_ask_models
+from open_notebook.ontology.retrieval import RetrievalScope, retrieve_evidence
 
 router = APIRouter()
+
+
+def _ontology_scope(
+    *,
+    corpus_id: Optional[str],
+    notebook_ids: List[str],
+    snapshot_id: Optional[str] = None,
+    vector: bool = False,
+    limit: int = 10,
+    terms: tuple = (),
+) -> RetrievalScope:
+    """The retrieval scope a request names, or a typed error that says what is missing."""
+    try:
+        return RetrievalScope(
+            corpus=str(corpus_id or ""),
+            notebook_ids=notebook_ids,
+            mode="ontology",
+            snapshot_id=snapshot_id,
+            limit=limit,
+            vector=vector,
+            terms=terms,
+        )
+    except InvalidInputError as error:
+        raise InvalidInputError(f"{error} (retrieval_mode=ontology)") from error
+
+
+async def _require_ontology_enabled() -> None:
+    """Ontology retrieval is only offered where ontology mode is on and valid."""
+    from open_notebook.ontology.config import get_ontology_settings
+
+    settings = get_ontology_settings()
+    if not settings.enabled:
+        raise InvalidInputError("Ontology retrieval is not enabled on this deployment")
+    if not settings.config_valid:
+        raise ConfigurationError(
+            "Ontology configuration is invalid: " + ", ".join(settings.config_errors)
+        )
+
+
+async def _search_ontology(search_request: SearchRequest, notebook_ids: List[str]):
+    from open_notebook.ontology.readiness import evaluate_readiness
+
+    await _require_ontology_enabled()
+    readiness = await evaluate_readiness()
+    if not readiness.ask_ready:
+        raise HTTPException(
+            status_code=503,
+            detail="Ontology retrieval is not ready: "
+            + ", ".join(readiness.ask_issues),
+        )
+    scope = _ontology_scope(
+        corpus_id=search_request.corpus_id,
+        notebook_ids=notebook_ids,
+        snapshot_id=search_request.snapshot_id,
+        vector=search_request.vector_discovery,
+        limit=search_request.limit,
+        terms=(search_request.query,),
+    )
+    registry = await retrieve_evidence(scope, search_request.query)
+    return SearchResponse(
+        results=registry.evidence_ids,
+        total_count=len(registry.evidence_ids),
+        search_type="ontology",
+        ontology=registry.as_response(),
+    )
 
 
 @router.post("/search", response_model=SearchResponse)
 async def search_knowledge_base(search_request: SearchRequest):
     """Search the knowledge base using text or vector search."""
     try:
+        if search_request.retrieval_mode == "ontology":
+            # Ontology retrieval names a corpus, so it checks that before the
+            # notebook scope: an empty scope is never widened to everything.
+            await _require_ontology_enabled()
+            notebook_ids = list(search_request.scope_notebook_ids) or []
+            return await _search_ontology(search_request, notebook_ids)
+
         notebook_ids = await resolve_notebook_scope(search_request.scope_notebook_ids)
 
         if search_request.type == "vector":
@@ -75,21 +151,120 @@ async def search_knowledge_base(search_request: SearchRequest):
         raise HTTPException(status_code=500, detail=f"Search failed: {str(e)}")
 
 
+async def _prepare_ask(ask_request: AskRequest):
+    """Validate one Ask request, before any answer is generated.
+
+    The cheapest checks come first: a malformed or unknown notebook scope fails
+    before any model lookup can mask it. Ontology mode additionally requires
+    the corpus, the feature flag and the models its workflow needs, and its
+    notebook scope is never widened: an empty scope is refused rather than
+    read as the whole knowledge base.
+    """
+    ontology = ask_request.ontology_options
+    if ontology is not None:
+        await _require_ontology_enabled()
+        notebook_ids = list(ask_request.scope_notebook_ids) or []
+        _ontology_scope(
+            corpus_id=ontology.corpus_id,
+            notebook_ids=notebook_ids,
+            snapshot_id=ontology.snapshot_id,
+            vector=ontology.vector,
+            limit=ontology.limit,
+            terms=(ask_request.question,),
+        )
+        await prepare(
+            {
+                "corpus_id": ontology.corpus_id,
+                "notebook_ids": notebook_ids,
+                "snapshot_id": ontology.snapshot_id,
+                "vector": ontology.vector,
+                "limit": ontology.limit,
+            },
+            {},
+        )
+    else:
+        # Cheapest check first: a malformed or unknown scope fails before any
+        # model lookup or embedding check can mask it.
+        notebook_ids = await resolve_notebook_scope(ask_request.scope_notebook_ids)
+
+    # Validate models exist
+    strategy_model = await Model.get(ask_request.strategy_model)
+    answer_model = await Model.get(ask_request.answer_model)
+    final_answer_model = await Model.get(ask_request.final_answer_model)
+
+    if not strategy_model:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Strategy model {ask_request.strategy_model} not found",
+        )
+    if not answer_model:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Answer model {ask_request.answer_model} not found",
+        )
+    if not final_answer_model:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Final answer model {ask_request.final_answer_model} not found",
+        )
+
+    # In ontology mode, reject a request model the deployment's policy does not
+    # allow before the streaming response starts, where the error would only
+    # reach the client as an in-band event.
+    await guard_ask_models(strategy_model, answer_model, final_answer_model)
+
+    if ontology is None:
+        # Keyword and graph retrieval in ontology mode work without embeddings;
+        # the ordinary Ask does not.
+        if not await model_manager.get_embedding_model():
+            raise HTTPException(
+                status_code=400,
+                detail="Ask feature requires an embedding model. Please configure one in the Models section.",
+            )
+    return (
+        strategy_model,
+        answer_model,
+        final_answer_model,
+        notebook_ids,
+        ontology,
+    )
+
+
 async def stream_ask_response(
     question: str,
     strategy_model: Model,
     answer_model: Model,
     final_answer_model: Model,
     notebook_ids: List[str],
+    ontology: Optional[Any] = None,
 ) -> AsyncGenerator[str, None]:
-    """Stream the ask response as Server-Sent Events."""
+    """Stream the ask response as Server-Sent Events.
+
+    The events are the ones this route always sent; ontology mode adds the
+    same ones and, at the end, the evidence report both Ask routes return.
+    """
     try:
         final_answer = None
+        evidence: Optional[dict] = None
+        if ontology is None:
+            graph = ask_graph
+            state: dict = dict(question=question, notebook_ids=notebook_ids)
+        else:
+            await _require_ontology_enabled()
+            graph = ontology_graph()
+            state = dict(
+                question=question,
+                notebook_ids=notebook_ids,
+                corpus_id=ontology.corpus_id,
+                snapshot_id=ontology.snapshot_id,
+                vector=ontology.vector,
+                limit=ontology.limit,
+            )
 
         # LangGraph accepts a partial state dict at runtime, but its typed
         # overloads require the full state type (langgraph typing limitation).
-        async for chunk in ask_graph.astream(  # type: ignore[call-overload]
-            input=dict(question=question, notebook_ids=notebook_ids),
+        async for chunk in graph.astream(  # type: ignore[call-overload]
+            input=state,
             config=dict(
                 configurable=dict(
                     strategy_model=strategy_model.id,
@@ -115,13 +290,22 @@ async def stream_ask_response(
                     answer_data = {"type": "answer", "content": answer}
                     yield f"data: {json.dumps(answer_data)}\n\n"
 
-            elif "write_final_answer" in chunk:
-                final_answer = chunk["write_final_answer"]["final_answer"]
+            elif "write_final_answer" in chunk or "write_ontology_answer" in chunk:
+                node = chunk.get("write_final_answer") or chunk["write_ontology_answer"]
+                final_answer = node["final_answer"]
                 final_data = {"type": "final_answer", "content": final_answer}
                 yield f"data: {json.dumps(final_data)}\n\n"
 
+            elif "verify" in chunk:
+                evidence = chunk["verify"].get("ontology_evidence") or evidence
+
         # Send completion signal
-        completion_data = {"type": "complete", "final_answer": final_answer}
+        completion_data: dict = {
+            "type": "complete",
+            "final_answer": final_answer,
+        }
+        if evidence is not None:
+            completion_data["evidence"] = evidence
         yield f"data: {json.dumps(completion_data)}\n\n"
 
     except Exception as e:
@@ -142,42 +326,13 @@ async def stream_ask_response(
 async def ask_knowledge_base(ask_request: AskRequest):
     """Ask the knowledge base a question using AI models."""
     try:
-        # Cheapest check first: a malformed or unknown scope fails before any
-        # model lookup or embedding check can mask it.
-        notebook_ids = await resolve_notebook_scope(ask_request.scope_notebook_ids)
-
-        # Validate models exist
-        strategy_model = await Model.get(ask_request.strategy_model)
-        answer_model = await Model.get(ask_request.answer_model)
-        final_answer_model = await Model.get(ask_request.final_answer_model)
-
-        if not strategy_model:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Strategy model {ask_request.strategy_model} not found",
-            )
-        if not answer_model:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Answer model {ask_request.answer_model} not found",
-            )
-        if not final_answer_model:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Final answer model {ask_request.final_answer_model} not found",
-            )
-
-        # In ontology mode, reject a hosted/non-allowlisted request model before
-        # the streaming response starts, where the error would only reach the
-        # client as an in-band event.
-        await guard_ask_models(strategy_model, answer_model, final_answer_model)
-
-        # Check if embedding model is available
-        if not await model_manager.get_embedding_model():
-            raise HTTPException(
-                status_code=400,
-                detail="Ask feature requires an embedding model. Please configure one in the Models section.",
-            )
+        (
+            strategy_model,
+            answer_model,
+            final_answer_model,
+            notebook_ids,
+            ontology,
+        ) = await _prepare_ask(ask_request)
 
         # For streaming response
         return StreamingResponse(
@@ -187,6 +342,7 @@ async def ask_knowledge_base(ask_request: AskRequest):
                 answer_model,
                 final_answer_model,
                 notebook_ids,
+                ontology=ontology,
             ),
             media_type="text/event-stream",
             headers={
@@ -209,46 +365,34 @@ async def ask_knowledge_base(ask_request: AskRequest):
 async def ask_knowledge_base_simple(ask_request: AskRequest):
     """Ask the knowledge base a question and return a simple response (non-streaming)."""
     try:
-        # Cheapest check first: a malformed or unknown scope fails before any
-        # model lookup or embedding check can mask it.
-        notebook_ids = await resolve_notebook_scope(ask_request.scope_notebook_ids)
-
-        # Validate models exist
-        strategy_model = await Model.get(ask_request.strategy_model)
-        answer_model = await Model.get(ask_request.answer_model)
-        final_answer_model = await Model.get(ask_request.final_answer_model)
-
-        if not strategy_model:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Strategy model {ask_request.strategy_model} not found",
-            )
-        if not answer_model:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Answer model {ask_request.answer_model} not found",
-            )
-        if not final_answer_model:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Final answer model {ask_request.final_answer_model} not found",
-            )
-
-        await guard_ask_models(strategy_model, answer_model, final_answer_model)
-
-        # Check if embedding model is available
-        if not await model_manager.get_embedding_model():
-            raise HTTPException(
-                status_code=400,
-                detail="Ask feature requires an embedding model. Please configure one in the Models section.",
-            )
+        (
+            strategy_model,
+            answer_model,
+            final_answer_model,
+            notebook_ids,
+            ontology,
+        ) = await _prepare_ask(ask_request)
 
         # Run the ask graph and get final result
         final_answer = None
+        evidence = None
+        if ontology is None:
+            graph = ask_graph
+            state: dict = dict(question=ask_request.question, notebook_ids=notebook_ids)
+        else:
+            graph = ontology_graph()
+            state = dict(
+                question=ask_request.question,
+                notebook_ids=notebook_ids,
+                corpus_id=ontology.corpus_id,
+                snapshot_id=ontology.snapshot_id,
+                vector=ontology.vector,
+                limit=ontology.limit,
+            )
         # LangGraph accepts a partial state dict at runtime, but its typed
         # overloads require the full state type (langgraph typing limitation).
-        async for chunk in ask_graph.astream(  # type: ignore[call-overload]
-            input=dict(question=ask_request.question, notebook_ids=notebook_ids),
+        async for chunk in graph.astream(  # type: ignore[call-overload]
+            input=state,
             config=dict(
                 configurable=dict(
                     strategy_model=strategy_model.id,
@@ -258,13 +402,20 @@ async def ask_knowledge_base_simple(ask_request: AskRequest):
             ),
             stream_mode="updates",
         ):
-            if "write_final_answer" in chunk:
-                final_answer = chunk["write_final_answer"]["final_answer"]
+            if "write_final_answer" in chunk or "write_ontology_answer" in chunk:
+                node = chunk.get("write_final_answer") or chunk["write_ontology_answer"]
+                final_answer = node["final_answer"]
+            if "verify" in chunk:
+                evidence = chunk["verify"].get("ontology_evidence") or evidence
 
         if not final_answer:
             raise HTTPException(status_code=500, detail="No answer generated")
 
-        return AskResponse(answer=final_answer, question=ask_request.question)
+        return AskResponse(
+            answer=final_answer,
+            question=ask_request.question,
+            ontology=evidence,
+        )
 
     except HTTPException:
         raise

@@ -35,9 +35,13 @@ async def _resolve_model_config(
         provider, config = await resolve_anthropic_compatible_config(config)
     # Guard the record's real provider and modality before podcast-creator
     # constructs the client. In ontology mode a rejection must not be turned
-    # into a discarded profile by the caller.
+    # into a discarded profile by the caller. A record read from the database
+    # always carries its type; one a caller built without it is a language
+    # model, which is what this resolver is for.
     if get_ontology_settings().enabled:
-        guard_resolved_model(model.provider, model.type, config)
+        guard_resolved_model(
+            model.provider, getattr(model, "type", None) or "language", config
+        )
     if max_tokens is not None:
         config = {**config, "max_tokens": max_tokens}
     return (provider, model.name, config)

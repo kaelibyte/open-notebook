@@ -1,6 +1,6 @@
-"""Migrations 29 to 32 add the ontology schema without touching existing data.
+"""Migrations 29 to 33 add the ontology schema without touching existing data.
 
-All four migrations are additive: an existing notebook database must keep
+All five migrations are additive: an existing notebook database must keep
 every notebook, source and reference across an up/down cycle, and the ontology
 tables must disappear cleanly on the way down so the same database can be
 migrated again. Each step is checked on its own, so a rollback of the
@@ -51,10 +51,13 @@ async def _tables() -> set[str]:
 def test_migration_adds_and_removes_the_ontology_schema() -> None:
     dbsupport.migrate()
     dbsupport.seed_notebooks_and_sources()
-    assert dbsupport.run(_version()) == 32
+    assert dbsupport.run(_version()) == 33
 
     # A rollback of the applicability step keeps every review table and the
     # gap placements the matrix rows live beside.
+    dbsupport.run(_migrate_down())
+    assert dbsupport.run(_version()) == 32
+    assert "ontology_retrieval_run" not in dbsupport.run(_tables())
     dbsupport.run(_migrate_down())
     assert dbsupport.run(_version()) == 31
     assert "ontology_gap_status" in dbsupport.run(_tables())
@@ -87,7 +90,8 @@ def test_migration_adds_and_removes_the_ontology_schema() -> None:
     dbsupport.run(_migrate_up())
     dbsupport.run(_migrate_up())
     dbsupport.run(_migrate_up())
-    assert dbsupport.run(_version()) == 32
+    dbsupport.run(_migrate_up())
+    assert dbsupport.run(_version()) == 33
 
     tables = dbsupport.run(_tables())
     ontology_tables = [table for table in ALL_TABLES if table.startswith("ontology_")]
@@ -102,8 +106,17 @@ def test_migration_adds_and_removes_the_ontology_schema() -> None:
     assert defined
     assert all("schemafull" in line for line in defined)
     assert all("permissions none" in line for line in defined)
+    run_sql = (MIGRATIONS / "33.surrealql").read_text().lower()
+    run_table = [
+        line
+        for line in run_sql.splitlines()
+        if line.startswith("define table") and "ontology_retrieval_run" in line
+    ]
+    assert run_table
+    assert all("schemafull" in line for line in run_table)
+    assert all("permissions none" in line for line in run_table)
 
-    for _ in range(4):
+    for _ in range(5):
         dbsupport.run(_migrate_down())
     assert dbsupport.run(_version()) == 28
     tables = dbsupport.run(_tables())
@@ -116,9 +129,10 @@ def test_migration_adds_and_removes_the_ontology_schema() -> None:
     assert _count("reference") == 2
 
     # Migrating again restores the schema in the same database.
-    for _ in range(4):
+    for _ in range(5):
         dbsupport.run(_migrate_up())
-    assert dbsupport.run(_version()) == 32
+    assert dbsupport.run(_version()) == 33
+    assert "ontology_retrieval_run" in dbsupport.run(_tables())
     tables = dbsupport.run(_tables())
     for table in ontology_tables:
         assert table in tables, table

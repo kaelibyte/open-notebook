@@ -1,0 +1,7 @@
+-- Migration 33 rollback: remove the recorded retrieval-run table (issue #23).
+--
+-- The runs are an audit record of answers already given; dropping the table
+-- loses that history and nothing else, because every record it names
+-- (snapshot, evidence, scope) lives in the ontology tables.
+
+REMOVE TABLE IF EXISTS ontology_retrieval_run;

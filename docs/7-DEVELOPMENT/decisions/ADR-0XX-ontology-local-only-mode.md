@@ -35,11 +35,62 @@ endpoint, and a provider with no configured endpoint is rejected because its
 client would reach a public service. The protected Compose profile remains the
 second layer, removing external egress entirely.
 
-Allowing hosted models for ontology **retrieval and Ask** with scoped inputs is a
-separate policy decision under [#23](https://github.com/kaelibyte/open-notebook/issues/23),
-together with the deployment profile for it. Until #23 lands, hosted models are
-unsupported for ontology retrieval and Ask, the protected profile stays
-internal-only, and document parsing and Open Ontologies verification stay local.
+Allowing hosted models for ontology **retrieval and Ask** with scoped inputs was a
+separate policy decision, taken in [#23](https://github.com/kaelibyte/open-notebook/issues/23)
+and recorded in the update below.
+
+## Update: hosted language and embedding models are a separate, opt-in policy (step 7, #23)
+
+The feature flag and the transport policy are now two decisions.
+`OPEN_NOTEBOOK_ONTOLOGY_ENABLED` turns ontology mode on;
+`OPEN_NOTEBOOK_ONTOLOGY_HOSTED_MODELS` chooses which of two policies ontology
+language and embedding callers run under.
+
+- **Strict-local (default).** The endpoint allowlist described above still
+  judges every model, embedding, speech and parser client. This is the
+  protected deployment and it is unchanged by this step.
+- **Hosted-enabled.** Language and embedding clients built for ontology
+  Search and both Ask routes use Open Notebook's ordinary provider and
+  credential selection, including the optional vector-discovery embedding
+  call. The scope is applied *before* anything is sent: only the query, the
+  bounded evidence inside the pinned snapshot and the selected notebooks, and
+  the scoped evidence text for embeddings, leave the deployment. The whole
+  corpus, a file and a source never do.
+
+What stays local in both policies, because it is not an ontology Ask:
+
+- Document parsing: the parser allowlist, local OCR engines, and the refusal
+  of MinerU, Firecrawl, Jina, Docling vision endpoints, remote Crawl4AI and
+  YouTube are unchanged and are independent of the model policy.
+- Speech-to-text and text-to-speech clients remain judged by the model
+  allowlist, because they process source content rather than answer ontology
+  questions.
+- Open Ontologies verification remains a local, digest-pinned executable; its
+  readiness checks do not depend on a model.
+
+Reasoning. The protected installation exists so that controlled engineering
+evidence is not sent outside it. That protection is a property of the
+deployment's network and of what a flow sends, not of a provider's name. A
+hosted-enabled deployment is an explicit operator choice: it removes the
+egress restriction for the two app services and accepts that the selected
+evidence leaves the machine. Keeping it a separate flag means a deployment can
+never switch policy by setting a default model by accident, and the strict
+local behaviour, its error messages and its readiness checks stay exactly as
+they were for everyone who does not set the flag.
+
+Consequences.
+
+- A hosted-enabled deployment needs a provider credential or key for the
+  models it selects, configured in Open Notebook; there is no implicit
+  fallback to a model with no credential.
+- The deployment ships two Compose shapes: the protected profile (all
+  networks internal) and the hosted-enabled override
+  (`deploy/ontology/docker-compose.hosted.yml`, which adds an egress network
+  for the API and worker only). `scripts/ontology/validate_compose.py` checks
+  each, and `--hosted` checks that parsing and verification stayed local.
+- Keyword and graph retrieval do not need an embedding model, so a
+  deployment with no usable embedding model can still search and ask; only
+  vector discovery and the ordinary Ask need one.
 
 ## Staging, export and publication (step 2 and after)
 
