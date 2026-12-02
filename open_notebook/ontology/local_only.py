@@ -176,6 +176,33 @@ def _endpoint_state(url: str | None) -> str:
     return "its endpoint is not in the role allowlist"
 
 
+def _model_policy_applies(settings: OntologySettings, role: EndpointRole) -> bool:
+    """Whether a client in ``role`` is judged by the endpoint allowlist.
+
+    The feature flag and the transport policy are separate decisions (issue
+    #23). Parser clients are always judged, so document parsing stays local
+    whatever models a deployment may call. Language and embedding clients are
+    judged only while hosted models are not allowed; a hosted-enabled
+    deployment uses Open Notebook's ordinary provider and credential selection
+    for them.
+    """
+    if not settings.enabled:
+        return False
+    if role == "parser":
+        return True
+    return not settings.hosted_models
+
+
+def _speech_judged(settings: OntologySettings) -> bool:
+    """Whether a speech-to-text or text-to-speech client is judged, which is always.
+
+    Speech is content-processing work rather than ontology retrieval or Ask, so
+    a hosted-enabled model policy does not relax it: a speech model with no
+    configured endpoint still fails closed.
+    """
+    return settings.enabled
+
+
 def guard_resolved_model(
     provider: str,
     modality: str,
@@ -183,11 +210,18 @@ def guard_resolved_model(
     settings: OntologySettings | None = None,
 ) -> None:
     settings = _settings(settings)
-    if not settings.enabled:
-        return
     if modality not in _MODALITY_SUFFIXES:
-        raise ConfigurationError(f"Invalid model modality: {modality}")
+        if settings.enabled:
+            raise ConfigurationError(f"Invalid model modality: {modality}")
+        return
     role: EndpointRole = "embedding" if modality == "embedding" else "model"
+    judged = (
+        _speech_judged(settings)
+        if modality in ("speech_to_text", "text_to_speech")
+        else _model_policy_applies(settings, role)
+    )
+    if not judged:
+        return
     url = _effective_model_url(provider, modality, config)
     if not settings.allows_provider_endpoint(_provider_name(provider), role, url):
         raise ConfigurationError(
@@ -199,9 +233,13 @@ def guard_resolved_model(
 def guard_local_endpoint(
     provider: str, value: str | None, settings: OntologySettings | None = None
 ) -> None:
-    """Guard a management URL, which may serve either model or embedding models."""
+    """Guard a management URL, which may serve either model or embedding models.
+
+    A hosted-enabled deployment judges nothing: the allowlist no longer gates
+    the clients those models would build.
+    """
     settings = _settings(settings)
-    if not settings.enabled:
+    if not _model_policy_applies(settings, "model"):
         return
     roles: tuple[EndpointRole, EndpointRole] = ("model", "embedding")
     if not any(
@@ -219,7 +257,7 @@ def guard_credential_config(
 ) -> None:
     """Guard the explicit-config endpoint used by credential management APIs."""
     settings = _settings(settings)
-    if not settings.enabled:
+    if not _model_policy_applies(settings, "model"):
         return
     normalized = _provider_name(provider)
     value = _effective_model_url(normalized, None, config)
@@ -242,9 +280,21 @@ async def guard_model_record(
         resolve_anthropic_compatible_config,
     )
 
-    if not _settings(settings).enabled:
-        return await _resolve_without_policy(model, **kwargs)
-
+    settings = _settings(settings)
+    # A caller resolving a model record may hand over only the fields it uses;
+    # a record without a type is a language model, as the podcast resolver
+    # assumes, rather than a reason to fail.
+    modality = getattr(model, "type", None) or "language"
+    role: EndpointRole = "embedding" if modality == "embedding" else "model"
+    judged = (
+        _speech_judged(settings)
+        if modality in ("speech_to_text", "text_to_speech")
+        else _model_policy_applies(settings, role)
+    )
+    # Open Notebook's own provider and credential selection builds the client
+    # in every policy. Strict-local mode judges the resolved endpoint before a
+    # factory ever sees it; a hosted-enabled deployment uses the configuration
+    # as it is.
     config: dict = {}
     if model.credential:
         credential = await model.get_credential_obj()
@@ -268,40 +318,9 @@ async def guard_model_record(
         config.update(kwargs)
         provider = model.provider.replace("_", "-")
 
-    guard_resolved_model(model.provider, model.type, config, settings)
+    if judged:
+        guard_resolved_model(model.provider, modality, config, settings)
     return provider, config
-
-
-async def _resolve_without_policy(model: Any, **kwargs) -> tuple[str, dict]:
-    """Resolve a model exactly as ModelManager did before ontology mode.
-
-    Feature-off callers must keep byte-for-byte factory inputs, including the
-    provider-name spelling Esperanto expects (underscores become hyphens, and
-    anthropic-compatible models are constructed as ``anthropic``).
-    """
-    from loguru import logger
-
-    from open_notebook.ai.key_provider import provision_provider_keys
-    from open_notebook.ai.models import resolve_anthropic_compatible_config
-
-    config: dict = {}
-    if model.credential:
-        credential = await model.get_credential_obj()
-        if credential:
-            config = credential.to_esperanto_config()
-        else:
-            logger.warning(
-                f"Model {model.id} has credential {model.credential} but it "
-                "could not be loaded. Falling back to env vars."
-            )
-            await provision_provider_keys(model.provider)
-    else:
-        await provision_provider_keys(model.provider)
-
-    if model.provider == "anthropic_compatible":
-        return await resolve_anthropic_compatible_config(config, **kwargs)
-    config.update(kwargs)
-    return model.provider.replace("_", "-"), config
 
 
 async def guard_ask_models(
@@ -309,8 +328,15 @@ async def guard_ask_models(
     answer_model: Any,
     final_answer_model: Any,
     settings: OntologySettings | None = None,
+    *,
+    require_embedding: bool = True,
 ) -> None:
-    """Validate Ask's selected language models and its default embedding model."""
+    """Validate Ask's selected language models and its default embedding model.
+
+    ``require_embedding`` is false for an ontology Ask that does not select
+    vector discovery: that workflow reads the corpus without an embedding
+    model, so a deployment without one must not refuse it.
+    """
     settings = _settings(settings)
     if not settings.enabled:
         return
@@ -329,6 +355,8 @@ async def guard_ask_models(
     defaults = await DefaultModels.get_instance()
     embedding_id = defaults.default_embedding_model
     if not embedding_id:
+        if not require_embedding:
+            return
         raise ConfigurationError("Ask requires a default embedding model")
     try:
         embedding_model = await Model.get(embedding_id)

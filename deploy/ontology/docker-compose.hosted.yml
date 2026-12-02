@@ -1,0 +1,74 @@
+# Hosted-enabled override for the ontology deployment (issue #23).
+#
+# Use it together with the protected profile:
+#
+#   docker compose \
+#     --env-file .env \
+#     --env-file .env.hosted \
+#     -f docker-compose.yml -f docker-compose.hosted.yml up -d
+#
+# What it changes, and only this:
+#
+#   * The API and worker may call the language and embedding endpoints the
+#     operator configures (OPEN_NOTEBOOK_ONTOLOGY_HOSTED_MODELS=true). A
+#     hosted model is selected through a configured model or the configured
+#     default, so its provider credential must be configured in Manage ->
+#     Models, or its key provided to both services. An inline key belongs in a
+#     private .env.hosted file and never in a shared compose file.
+#   * `app` and `worker` join an egress network, so a configured model endpoint
+#     that is not on the endpoints network (a LAN or cloud host) is reachable.
+#
+# What it does not change:
+#
+#   * Document parsing stays local. The parser allowlist, the disabled
+#     Marker/Docling/Crawl4AI engines and the local OCR settings are inherited
+#     from docker-compose.yml unchanged.
+#   * Open Ontologies verification stays local: the read-only digest-pinned
+#     verifier mount is inherited unchanged.
+#   * Speech-to-text and text-to-speech clients are still judged by the model
+#     allowlist, because they process content rather than answer ontology
+#     questions.
+#   * The protected networks stay internal. Every other service keeps the
+#     networks it had; the frontend gains no egress.
+#
+# Put the endpoint origins in .env.hosted, for example:
+#
+#   OPEN_NOTEBOOK_ONTOLOGY_MODEL_ENDPOINTS=https://api.example.com/v1
+#   OPEN_NOTEBOOK_ONTOLOGY_EMBEDDING_ENDPOINTS=https://api.example.com/v1
+#   OPENAI_BASE_URL=https://api.example.com/v1
+#
+# scripts/ontology/validate_compose.py --hosted checks the resolved model.
+
+x-hosted-environment: &hosted-environment
+  OPEN_NOTEBOOK_ONTOLOGY_HOSTED_MODELS: "true"
+
+services:
+  api:
+    environment:
+      <<: *hosted-environment
+    networks:
+      - app
+      - database
+      - endpoints
+      - egress
+    secrets:
+      - app_password
+      - encryption_key
+      - operator_token
+      - surreal_password
+
+  worker:
+    environment:
+      <<: *hosted-environment
+    networks:
+      - database
+      - endpoints
+      - egress
+    secrets:
+      - encryption_key
+      - surreal_password
+
+networks:
+  egress:
+    driver: bridge
+    internal: false

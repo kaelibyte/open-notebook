@@ -13,7 +13,11 @@ COMPOSE = ROOT / "deploy/ontology/docker-compose.yml"
 ENV_EXAMPLE = ROOT / "deploy/ontology/.env.example"
 
 
-def render_compose(*extra_args: str, env: dict[str, str] | None = None) -> dict:
+def render_compose(
+    *extra_args: str,
+    env: dict[str, str] | None = None,
+    strip_ontology: bool = False,
+) -> dict:
     if shutil.which("docker") is None:
         pytest.skip("Docker CLI is required to render the protected Compose file")
     version = subprocess.run(
@@ -40,6 +44,10 @@ def render_compose(*extra_args: str, env: dict[str, str] | None = None) -> dict:
         "json",
     ]
     process_env = os.environ.copy()
+    if strip_ontology:
+        # Another test's environment must not decide this render.
+        for name in [name for name in process_env if "ONTOLOGY" in name]:
+            del process_env[name]
     if env:
         process_env.update(env)
     result = subprocess.run(
@@ -58,12 +66,12 @@ def render_compose(*extra_args: str, env: dict[str, str] | None = None) -> dict:
 
 @pytest.fixture(scope="module")
 def resolved() -> dict:
-    return render_compose()
+    return render_compose(strip_ontology=True)
 
 
 @pytest.fixture(scope="module")
 def resolved_with_fixtures() -> dict:
-    return render_compose("--profile", "test")
+    return render_compose("--profile", "test", strip_ontology=True)
 
 
 def test_standalone_resolved_config_is_protected(resolved):
@@ -125,3 +133,37 @@ def test_validator_rejects_wildcard_and_direct_secret_changes(resolved):
     assert "service api has a non-loopback published port" in errors
     assert any("worker has inline secret variables" in error for error in errors)
     assert "service api mounts the Docker socket" in errors
+
+
+HOSTED_OVERRIDE = ROOT / "deploy/ontology/docker-compose.hosted.yml"
+
+
+def _render_hosted() -> dict:
+    return render_compose("-f", str(HOSTED_OVERRIDE), strip_ontology=True)
+
+
+def test_hosted_override_reaches_model_endpoints_and_keeps_parsing_local():
+    hosted = _render_hosted()
+    assert validate_config(hosted, hosted=True) == []
+    # The protected model rejects it: the app services have egress.
+    assert validate_config(hosted) != []
+    api = hosted["services"]["api"]
+    worker = hosted["services"]["worker"]
+    for service in (api, worker):
+        assert "egress" in service["networks"]
+        assert service["environment"]["OPEN_NOTEBOOK_ONTOLOGY_HOSTED_MODELS"] == "true"
+        # Parsing and verification stay local: the engines stay disabled and
+        # the verifier stays mounted read-only.
+        environment = service["environment"]
+        assert environment["OPEN_NOTEBOOK_ONTOLOGY_PARSER_ENDPOINTS"]
+        assert environment["CCORE_URL_ENGINE"] == "simple"
+        assert environment["OPEN_NOTEBOOK_ENABLE_MARKER"] == "false"
+        assert any(
+            volume.get("target") == "/opt/open-ontologies/open-ontologies"
+            and volume.get("read_only") is True
+            for volume in service.get("volumes", [])
+        )
+    # Nothing else gains egress.
+    for name in ("frontend", "surrealdb"):
+        assert "egress" not in hosted["services"][name]["networks"]
+    assert hosted["networks"]["egress"].get("internal") is not True

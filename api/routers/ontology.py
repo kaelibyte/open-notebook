@@ -17,6 +17,7 @@ from open_notebook.ontology import importer
 from open_notebook.ontology import manifest as manifest_module
 from open_notebook.ontology import matrix as matrix_module
 from open_notebook.ontology import repository as repository_module
+from open_notebook.ontology import retrieval as retrieval_module
 from open_notebook.ontology import review as review_module
 from open_notebook.ontology.auth import OperatorIdentity, require_operator
 from open_notebook.ontology.config import get_ontology_settings
@@ -664,6 +665,83 @@ async def _refresh_from_command(job: dict[str, Any]) -> dict[str, Any]:
         )
         return (await importer.get_job(job["job_id"])) or job
     return job
+
+
+def _evidence_scope(
+    corpus: str, notebook_ids: str | None, snapshot_id: str | None
+) -> retrieval_module.RetrievalScope:
+    """The scope a file or citation endpoint reads: corpus, notebooks, snapshot."""
+    return retrieval_module.RetrievalScope(
+        corpus=corpus,
+        notebook_ids=_scope_list(notebook_ids, required=True),
+        snapshot_id=snapshot_id,
+    )
+
+
+@router.get("/ontology/evidence/{evidence_id}")
+async def get_ontology_evidence(
+    evidence_id: str,
+    corpus: str,
+    notebook_ids: str | None = None,
+    snapshot_id: str | None = None,
+) -> dict:
+    """One registered evidence record, with its citation and live binding.
+
+    The evidence is read from the corpus' pinned published snapshot under the
+    caller's notebooks, so an id outside that scope is a ``404`` exactly as an
+    id that names nothing, and a source deleted or replaced since the answer
+    was given is reported instead of returned.
+    """
+    try:
+        return await retrieval_module.resolve_evidence(
+            _evidence_scope(corpus, notebook_ids, snapshot_id), evidence_id
+        )
+    except OpenNotebookError:
+        raise
+    except Exception as error:
+        logger.error(f"Ontology evidence {evidence_id} could not be read: {error}")
+        raise HTTPException(
+            status_code=500, detail="The evidence could not be read"
+        ) from error
+
+
+@router.get("/ontology/evidence/{evidence_id}/asset")
+async def get_ontology_evidence_asset(
+    evidence_id: str,
+    corpus: str,
+    notebook_ids: str | None = None,
+    snapshot_id: str | None = None,
+):
+    """The original file one evidence record was read from, under the same scope.
+
+    The file is served from the operator's read-only import root at the key
+    the import recorded, and only while its digest still matches the one the
+    evidence was staged against. An imported Source has no uploaded copy, so
+    this is the exact page, clause or table the viewer opens.
+    """
+    from fastapi.responses import FileResponse
+
+    try:
+        path, info = await retrieval_module.asset_for_evidence(
+            _evidence_scope(corpus, notebook_ids, snapshot_id), evidence_id
+        )
+    except OpenNotebookError:
+        raise
+    except Exception as error:
+        logger.error(f"Ontology evidence asset {evidence_id} failed: {error}")
+        raise HTTPException(
+            status_code=500, detail="The original file could not be served"
+        ) from error
+    return FileResponse(
+        path=path,
+        filename=str(info["filename"]),
+        media_type=str(info["media_type"]),
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "X-Ontology-Evidence-Sha256": str(info["sha256"]),
+        },
+    )
 
 
 def include_ontology_router(app: FastAPI) -> bool:

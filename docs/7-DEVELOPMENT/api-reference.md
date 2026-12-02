@@ -58,7 +58,8 @@ Use `/docs` for request and response shapes. This map shows where things are:
 | Background jobs | `/api/commands/jobs`, `/api/commands/jobs/{job_id}` |
 | Embeddings | `/api/embed`, `/api/embeddings/rebuild` |
 | Settings and config | `/api/settings`, `/api/config`, `/api/capabilities`, `/api/languages`, `/api/auth/status` |
-| Ontology (opt-in) | `/api/ontology/readiness`, `/api/ontology/operator`, `/api/ontology/imports`, `/api/ontology/reviews`, `/api/ontology/snapshots/{id}/publish`. Registered only with `OPEN_NOTEBOOK_ONTOLOGY_ENABLED` and an app password; operator mutations additionally send `X-Open-Notebook-Operator-Token`. See [Ontology mode](../5-CONFIGURATION/ontology.md) |
+| Ontology (opt-in) | `/api/ontology/readiness`, `/api/ontology/operator`, `/api/ontology/imports`, `/api/ontology/reviews`, `/api/ontology/snapshots/{id}/publish`, `/api/ontology/evidence/{id}` and `/api/ontology/evidence/{id}/asset`. Registered only with `OPEN_NOTEBOOK_ONTOLOGY_ENABLED` and an app password; operator mutations additionally send `X-Open-Notebook-Operator-Token`. See [Ontology mode](../5-CONFIGURATION/ontology.md) |
+| Ontology retrieval (opt-in) | `POST /api/search` and both `/api/search/ask` routes accept `retrieval_mode: "ontology"` with `corpus_id` and `notebook_ids`. Ontology Search answers `search_type: "ontology"` with an `ontology` report; both Ask routes return the same evidence IDs and snapshot. The evidence and asset routes require the corpus, the notebooks and optionally a pinned snapshot as query parameters |
 
 ## Async operations
 

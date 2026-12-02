@@ -43,17 +43,33 @@ def _read_only_verifier_mount(service: dict[str, Any]) -> bool:
 
 
 def validate_config(
-    config: dict[str, Any], *, allow_local_app_image: bool = False
+    config: dict[str, Any],
+    *,
+    allow_local_app_image: bool = False,
+    hosted: bool = False,
 ) -> list[str]:
+    """Check a resolved ontology Compose model.
+
+    The protected model is checked by default: every network internal, every
+    service on exactly its own networks. ``hosted`` checks the hosted-enabled
+    override (#23) instead: the API and worker may also join an egress network
+    for configured model endpoints, while every other service, the local
+    parser and the local verifier keep the protected model.
+    """
     errors: list[str] = []
     services = config.get("services") or {}
     networks = config.get("networks") or {}
+    egress = {"egress"} if hosted else set()
 
     missing = sorted(REQUIRED_SERVICES - set(services))
     if missing:
         errors.append(f"missing services: {', '.join(missing)}")
 
     for name, network in sorted(networks.items()):
+        if hosted and name == "egress":
+            if network.get("internal") is True:
+                errors.append("network egress is internal")
+            continue
         if network.get("internal") is not True:
             errors.append(f"network {name} is not internal")
 
@@ -73,6 +89,8 @@ def validate_config(
             errors.append("shell-init must have no network")
 
         expected = EXPECTED_NETWORKS.get(name)
+        if expected is not None and hosted and name in ("api", "worker"):
+            expected = expected | egress
         if expected is not None and _service_networks(service) != expected:
             errors.append(
                 f"service {name} networks are {sorted(_service_networks(service))}, "
@@ -128,6 +146,12 @@ def validate_config(
                 errors.append(f"service {name} has unsafe {key}")
         if not _read_only_verifier_mount(service):
             errors.append(f"service {name} lacks a read-only verifier mount")
+        expected_hosted = "true" if hosted else None
+        if environment.get("OPEN_NOTEBOOK_ONTOLOGY_HOSTED_MODELS") != expected_hosted:
+            errors.append(
+                f"service {name} has OPEN_NOTEBOOK_ONTOLOGY_HOSTED_MODELS "
+                f"{environment.get('OPEN_NOTEBOOK_ONTOLOGY_HOSTED_MODELS')!r}"
+            )
 
     api_secrets = {
         item.get("source") for item in services.get("api", {}).get("secrets", [])
@@ -156,12 +180,19 @@ def main() -> int:
         "path", nargs="?", type=Path, help="resolved JSON; defaults to stdin"
     )
     parser.add_argument("--allow-local-app-image", action="store_true")
+    parser.add_argument(
+        "--hosted",
+        action="store_true",
+        help="check the hosted-enabled override (API and worker reach model endpoints)",
+    )
     args = parser.parse_args()
     if args.path:
         config = json.loads(args.path.read_text(encoding="utf-8"))
     else:
         config = json.load(sys.stdin)
-    errors = validate_config(config, allow_local_app_image=args.allow_local_app_image)
+    errors = validate_config(
+        config, allow_local_app_image=args.allow_local_app_image, hosted=args.hosted
+    )
     if errors:
         print("\n".join(f"ERROR: {error}" for error in errors), file=sys.stderr)
         return 1

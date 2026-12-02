@@ -9,7 +9,25 @@ from pydantic import SecretStr
 from open_notebook.ai.models import Model
 from open_notebook.domain.credential import Credential
 from open_notebook.exceptions import ConfigurationError
+from open_notebook.ontology.config import (
+    get_ontology_settings,
+    reset_ontology_settings,
+)
 from open_notebook.podcasts.models import EpisodeProfile, _resolve_model_config
+
+
+@pytest.fixture(autouse=True)
+def _own_ontology_environment():
+    """Parse ontology settings from this file's environment, and put them back.
+
+    The settings are cached process-wide, so another suite's cached parse must
+    not decide whether a podcast model is judged by the ontology policy.
+    """
+    reset_ontology_settings()
+    get_ontology_settings()
+    yield
+    reset_ontology_settings()
+    get_ontology_settings()
 
 
 @pytest.mark.asyncio
