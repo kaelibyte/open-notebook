@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -31,8 +32,8 @@ def _digests(documents: dict[str, str]) -> dict[str, str]:
     }
 
 
-def _snapshot(**overrides: object) -> dict[str, object]:
-    snapshot: dict[str, object] = {
+def _snapshot(**overrides: object) -> dict[str, Any]:
+    snapshot: dict[str, Any] = {
         "id": "snapshot:abc",
         "active_id": "snapshot:base",
         "corpus_id": "corpus:1",
@@ -44,7 +45,7 @@ def _snapshot(**overrides: object) -> dict[str, object]:
     return snapshot
 
 
-def _write(tmp_path: Path, **overrides: object) -> tuple[Path, dict[str, object]]:
+def _write(tmp_path: Path, **overrides: object) -> tuple[Path, dict[str, Any]]:
     arguments: dict[str, object] = {
         "snapshot": _snapshot(),
         "scope": ["notebook:1", "notebook:2"],
