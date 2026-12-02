@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import platform
+import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -387,6 +388,19 @@ def verify_certificate(
             "positive": None,
             "tampered": None,
         }
+    # A sound certificate proves a consequence of *its own* asserted graph. If
+    # it was produced from a different run, it proves nothing about this
+    # release however well it verifies, so the asserted graph is checked
+    # against the archived candidate before the certificate is trusted.
+    binding = _certificate_binding(contents)
+    if binding["status"] != PASSED:
+        return {
+            "status": binding["status"],
+            "reason": binding["reason"],
+            "positive": None,
+            "tampered": None,
+            "binding": binding,
+        }
     asserted = contents.members.get("cert/asserted.tsv")
     derivations = contents.members.get("cert/derivations.tsv")
     if asserted is None or derivations is None:
@@ -439,6 +453,54 @@ def verify_certificate(
                 "checker does not establish soundness for this bundle"
             )
         return result
+
+
+def _iri_terms(data: bytes) -> set[str]:
+    """The ``<...>`` IRIs a Turtle or TSV document mentions."""
+    text = data.decode("utf-8", errors="replace")
+    return set(re.findall(r"<([^<>\s]+)>", text))
+
+
+def _certificate_binding(contents: archive_module.ArchiveContents) -> dict[str, Any]:
+    """Check the archived certificate's assertions belong to this candidate.
+
+    The asserted table names the IRIs the proof starts from. Every one of them
+    must appear in the archived ``candidate.ttl`` or ``schema.ttl``, and the
+    candidate must contribute at least one: a certificate from another corpus
+    would otherwise verify perfectly while proving a theorem about a different
+    set of records.
+    """
+    asserted = contents.members.get("cert/asserted.tsv")
+    candidate = contents.members.get("candidate.ttl")
+    schema = contents.members.get("schema.ttl") or b""
+    if asserted is None or candidate is None:
+        return {
+            "status": UNSUPPORTED,
+            "reason": "the archive does not carry both a certificate and a candidate",
+        }
+    asserted_iris = _iri_terms(asserted)
+    if not asserted_iris:
+        return {
+            "status": UNSUPPORTED,
+            "reason": "the archived certificate asserts no IRI, so it cannot be bound",
+        }
+    known = _iri_terms(candidate) | _iri_terms(schema)
+    unknown = sorted(asserted_iris - known)
+    if unknown:
+        return {
+            "status": FAILED,
+            "reason": (
+                "the archived certificate asserts terms this candidate does not "
+                f"contain ({', '.join(unknown[:5])}), so it proves nothing about "
+                "this release"
+            ),
+            "unbound": unknown[:20],
+        }
+    return {
+        "status": PASSED,
+        "reason": None,
+        "asserted_terms": len(asserted_iris),
+    }
 
 
 def _mutate(derivations: bytes) -> bytes:

@@ -16,6 +16,8 @@ import sys
 from pathlib import Path
 from typing import Any, Sequence
 
+from open_notebook.ontology import recovery
+
 
 def read_env_file(path: Path) -> dict[str, str]:
     """Read a ``KEY=value`` env file without importing or expanding it."""
@@ -96,6 +98,12 @@ def emit(document: dict[str, Any], *, as_markdown: str | None = None) -> None:
     sys.stdout.write("\n")
 
 
+#: The loopback endpoint identity is owned by the recovery module, so the
+#: library and the scripts can never disagree about what counts as the live
+#: database.
+database_identity = recovery.database_identity
+
+
 def guarded_live_drill(
     target_url: str | None, live_url: str | None, allow_live: bool
 ) -> list[str]:
@@ -104,7 +112,7 @@ def guarded_live_drill(
         return []
     if not target_url:
         return ["the drill needs a database URL (SURREAL_URL) to run against"]
-    if live_url and target_url == live_url:
+    if live_url and database_identity(target_url) == database_identity(live_url):
         return [
             "the drill target resolves to the live database; point it at a "
             "restored disposable copy, or pass --allow-live to migrate the live "

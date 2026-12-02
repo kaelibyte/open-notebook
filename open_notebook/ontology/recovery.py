@@ -666,13 +666,43 @@ async def migration_round_trip() -> dict[str, Any]:
     }
 
 
+#: Host names that every machine resolves to itself.
+LOOPBACK_NAMES = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
+
+
+def database_identity(url: str) -> tuple[str, int, str]:
+    """The endpoint identity of a database URL, ignoring address aliases.
+
+    ``ws://localhost:8000/rpc`` and ``ws://127.0.0.1:8000/rpc`` reach the same
+    database, so a plain string comparison is not enough to keep a destructive
+    drill off the live deployment.
+    """
+    from urllib.parse import urlsplit
+
+    raw = (url or "").strip()
+    try:
+        parsed = urlsplit(raw)
+        port = parsed.port
+    except ValueError:
+        return ("raw", 0, raw)
+    scheme = (parsed.scheme or "").lower()
+    family = "ws" if scheme.startswith("ws") or scheme in {"http", "https"} else scheme
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    host = (parsed.hostname or "").lower()
+    if host in LOOPBACK_NAMES:
+        host = "loopback"
+    path = (parsed.path or "/").rstrip("/") or "/"
+    return (family, port, f"{host}{path}")
+
+
 def disposable_target(
     *, settings_url: str | None, live_url: str | None
 ) -> tuple[bool, str | None]:
     """Whether a migration drill target is provably not the live database."""
     if not settings_url:
         return False, "no database URL is configured for the drill"
-    if live_url and settings_url == live_url:
+    if live_url and database_identity(settings_url) == database_identity(live_url):
         return False, (
             "the drill target is the live SURREAL_URL; point it at a restored "
             "disposable copy, or pass --allow-live if you truly intend to migrate "

@@ -308,3 +308,22 @@ def test_inline_secrets_never_reach_the_backup(tmp_path: Path) -> None:
         if item["name"] == "configuration"
     )
     assert entry["redacted"] == ["OPEN_NOTEBOOK_ENCRYPTION_KEY", "SURREAL_PASS"]
+
+
+def test_loopback_aliases_count_as_the_live_database() -> None:
+    """``localhost`` and ``127.0.0.1`` reach the same server.
+
+    A string comparison let ``ws://127.0.0.1:8000/rpc`` pass the guard while
+    the live deployment sat on ``ws://localhost:8000/rpc``, and the drill then
+    ran a destructive round trip against it.
+    """
+    ok, reason = recovery.disposable_target(
+        settings_url="ws://127.0.0.1:8000/rpc", live_url="ws://localhost:8000/rpc"
+    )
+    assert ok is False
+    assert reason is not None
+    # A different port is a different database.
+    ok, _ = recovery.disposable_target(
+        settings_url="ws://127.0.0.1:18001/rpc", live_url="ws://localhost:8000/rpc"
+    )
+    assert ok is True

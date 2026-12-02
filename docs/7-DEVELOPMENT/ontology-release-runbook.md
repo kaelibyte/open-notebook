@@ -237,17 +237,25 @@ recorded in the sign-off record.
 
 ### 3.1 Strict-local profile
 
+Run these against the **protected** Compose file in `deploy/ontology/`. The
+repository root's `docker-compose.yml` is the unrestricted development model:
+it has one `open_notebook` service rather than the separate `api`, `worker`
+and `frontend` services `validate_compose.py` checks, so validating it proves
+nothing about this deployment.
+
 ```bash
-docker compose --env-file .env -f docker-compose.yml config --quiet
+docker compose --env-file deploy/ontology/.env \
+  -f deploy/ontology/docker-compose.yml config --quiet
 python3 scripts/ontology/validate_compose.py \
-  < <(docker compose --env-file .env -f docker-compose.yml config --format json)
+  < <(docker compose --env-file deploy/ontology/.env \
+      -f deploy/ontology/docker-compose.yml config --format json)
 ```
 
 Then confirm from outside the containers that no external egress is possible
 and that the API answers:
 
 ```bash
-curl -H "Authorization: Bearer $(cat secrets/app_password)" \
+curl -H "Authorization: Bearer $(cat deploy/ontology/secrets/app_password)" \
   http://127.0.0.1:5055/health
 ```
 
@@ -257,11 +265,15 @@ curl -H "Authorization: Bearer $(cat secrets/app_password)" \
 ### 3.2 Hosted-enabled profile
 
 ```bash
-docker compose --env-file .env --env-file .env.hosted \
-  -f docker-compose.yml -f docker-compose.hosted.yml up -d
+docker compose --env-file deploy/ontology/.env \
+  --env-file deploy/ontology/.env.hosted \
+  -f deploy/ontology/docker-compose.yml \
+  -f deploy/ontology/docker-compose.hosted.yml up -d
 python3 scripts/ontology/validate_compose.py --hosted \
-  < <(docker compose --env-file .env --env-file .env.hosted \
-      -f docker-compose.yml -f docker-compose.hosted.yml config --format json)
+  < <(docker compose --env-file deploy/ontology/.env \
+      --env-file deploy/ontology/.env.hosted \
+      -f deploy/ontology/docker-compose.yml \
+      -f deploy/ontology/docker-compose.hosted.yml config --format json)
 ```
 
 The hosted profile reaches the configured model endpoint and uses synthetic data

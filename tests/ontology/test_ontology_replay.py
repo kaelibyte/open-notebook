@@ -48,7 +48,13 @@ def verified(tmp_path: Path) -> dict[str, object]:
     digest = hashlib.sha256(binary.read_bytes()).hexdigest()
     documents = {
         "base.ttl": "# baseline\n",
-        "candidate.ttl": "@prefix ex: <http://example.org/> .\nex:a a ex:B .\n",
+        # Full IRIs, as a real export writes them, so the archived
+        # certificate's asserted terms can be bound to this candidate.
+        "candidate.ttl": (
+            "<http://example.org/alice> <http://example.org/hasParent> "
+            "<http://example.org/bob> .\n"
+            "<http://example.org/alice> a <http://example.org/Person> .\n"
+        ),
         "schema.ttl": "# axioms\n",
         "shapes.ttl": "# shapes\n",
     }
@@ -57,7 +63,10 @@ def verified(tmp_path: Path) -> dict[str, object]:
         for name, text in documents.items()
     }
     certificate = {
-        "cert/asserted.tsv": "<http://example.org/alice>\t<p>\t<b>\n",
+        "cert/asserted.tsv": (
+            "<http://example.org/alice>\t<http://example.org/hasParent>\t"
+            "<http://example.org/bob>\n"
+        ),
         "cert/derivations.tsv": "rdfs2\t<http://example.org/alice>\t<http://example.org/Agent>\n",
         "cert/scope.tsv": "oo-scope/1\n2.1.0\nowl-rl\n",
     }
@@ -373,3 +382,43 @@ def test_a_damaged_archive_makes_the_cli_exit_nonzero(
     )
     assert completed.returncode != 0, completed.stdout
     assert '"ok": false' in completed.stdout
+
+
+def test_a_certificate_from_another_run_proves_nothing(
+    verified: dict[str, object],
+) -> None:
+    """A sound certificate about other records must not vouch for this release.
+
+    The archived certificate is bound to the archived candidate: an operator
+    who drops in a valid certificate from a different reasoning run would
+    otherwise get a passing positive check and tamper probe, associating a
+    proof of a different theorem with this corpus.
+    """
+    binding = replay._certificate_binding(
+        archive.verify_archive(verified["archive"])  # type: ignore[arg-type]
+    )
+    assert binding["status"] == replay.PASSED
+
+    # Import a certificate that asserts terms this candidate does not hold.
+    directory = verified["archive"]
+    assert isinstance(directory, Path)
+    foreign = b"<http://elsewhere.example/thing>\t<http://elsewhere.example/p>\t<b>\n"
+    (directory / "certificate" / "cert/asserted.tsv").write_bytes(foreign)
+    contents = archive.verify_archive(directory)
+    # Re-hash the member so integrity is not what is under test.
+    manifest = archive.read_manifest(directory)
+    for entry in manifest["members"]:
+        if entry["name"] == "cert/asserted.tsv":
+            entry["sha256"] = hashlib.sha256(foreign).hexdigest()
+            entry["size"] = len(foreign)
+    manifest["archive_sha256"] = sha256_text(
+        canonical_json({k: v for k, v in manifest.items() if k != "archive_sha256"})
+    )
+    (directory / archive.MANIFEST_NAME).write_text(
+        json.dumps(manifest), encoding="utf-8"
+    )
+    contents = archive.verify_archive(directory)
+    assert contents.problems == []
+    binding = replay._certificate_binding(contents)
+    assert binding["status"] == replay.FAILED
+    assert "does not contain" in binding["reason"]

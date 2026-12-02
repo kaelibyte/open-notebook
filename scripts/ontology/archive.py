@@ -90,8 +90,20 @@ def archive(args: argparse.Namespace) -> int:
         )
         return 1
     scope = [str(item) for item in export_scope]
+    # The export manifest names the snapshot its documents belong to. An
+    # archive labelled with any other id would describe a different release
+    # while carrying this one's bytes and digests, so a conflicting override
+    # is refused rather than preferred.
+    export_snapshot = manifest.get("snapshot_id")
+    if args.snapshot and export_snapshot and args.snapshot != export_snapshot:
+        print(
+            "ERROR: --snapshot does not match the export manifest snapshot "
+            f"({args.snapshot!r} != {export_snapshot!r})",
+            file=sys.stderr,
+        )
+        return 1
     snapshot = {
-        "id": args.snapshot or manifest.get("snapshot_id"),
+        "id": export_snapshot or args.snapshot,
         "active_id": args.active_snapshot,
         "corpus_id": manifest.get("corpus_id"),
         "scope_sha256": None,
