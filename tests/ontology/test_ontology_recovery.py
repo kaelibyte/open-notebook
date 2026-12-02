@@ -364,3 +364,45 @@ def test_a_live_sqlite_store_is_snapshotted_consistently(tmp_path: Path) -> None
         assert recovery.verify_backup(tmp_path / "backup") == []
     finally:
         writer.close()
+
+
+def test_the_sqlite_snapshot_is_a_verified_member(tmp_path: Path) -> None:
+    """The checkpoint store must be digested like any other member.
+
+    Recording it as nothing meant the restored store could be removed or
+    corrupted and verification still passed, leaving chat history unprotected.
+    """
+    import sqlite3
+
+    paths = _layout(tmp_path)
+    store = paths["data_volume"] / "sqlite-db" / "checkpoints.sqlite"
+    store.unlink()
+    writer = sqlite3.connect(store)
+    writer.execute("CREATE TABLE checkpoint(id TEXT)")
+    writer.execute("INSERT INTO checkpoint VALUES ('c1')")
+    writer.commit()
+    writer.close()
+
+    result = recovery.write_backup(tmp_path / "backup", _components(paths))
+    assert result.ok
+    names = [member["relative"] for member in result.manifest["members"]]
+    assert "data_volume/sqlite-db/checkpoints.sqlite" in names
+    assert recovery.verify_backup(tmp_path / "backup") == []
+
+    (tmp_path / "backup" / "data_volume" / "sqlite-db" / "checkpoints.sqlite").unlink()
+    problems = recovery.verify_backup(tmp_path / "backup")
+    assert any("checkpoints.sqlite" in problem for problem in problems)
+
+
+def test_an_ordinary_file_ending_in_journal_is_kept(tmp_path: Path) -> None:
+    """Only real SQLite sidecars are skipped, not any matching filename."""
+    paths = _layout(tmp_path)
+    collected = paths["import_root"] / "maintenance-journal"
+    collected.write_text("an ordinary engineering document")
+    result = recovery.write_backup(tmp_path / "backup", _components(paths))
+    assert result.ok
+    names = [member["relative"] for member in result.manifest["members"]]
+    assert "import_root/maintenance-journal" in names
+    assert (
+        tmp_path / "backup" / "import_root" / "maintenance-journal"
+    ).read_text() == "an ordinary engineering document"

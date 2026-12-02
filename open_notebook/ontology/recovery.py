@@ -189,9 +189,12 @@ def _walk_tree_reporting(
         directories.sort()
         for name in sorted(names):
             path = Path(current) / name
-            if name.endswith(_SQLITE_SUFFIXES):
-                # Owned by the database file beside them; the backup API
-                # snapshots their committed contents.
+            owner = _sqlite_owner(path)
+            if owner is not None and _is_sqlite_database(owner):
+                # Owned by a SQLite database that is backed up through the
+                # backup API; that snapshot already holds their committed
+                # contents. A ``-journal`` file whose owner is not a SQLite
+                # database is an ordinary file and is copied like any other.
                 continue
             info = path.lstat()
             if stat.S_ISLNK(info.st_mode):
@@ -207,10 +210,22 @@ def _walk_tree_reporting(
     return files, skipped
 
 
-#: SQLite sidecar files. They belong to the database that owns them and are
-#: never backed up separately: the snapshot taken by the backup API already
-#: contains everything a committed transaction wrote.
-_SQLITE_SUFFIXES = ("-wal", "-shm", "-journal")
+#: SQLite sidecar suffixes, longest first so ``-shm``/``-wal`` are not parsed
+#: as part of the database name.
+_SQLITE_SUFFIXES = ("-journal", "-shm", "-wal")
+
+
+def _sqlite_owner(path: Path) -> Path | None:
+    """The SQLite database a sidecar belongs to, or ``None`` for any file.
+
+    Only the suffix is consulted here; the caller decides by looking at the
+    owner's contents, so a source file that merely ends in ``-journal`` is
+    never mistaken for a sidecar.
+    """
+    for suffix in _SQLITE_SUFFIXES:
+        if path.name.endswith(suffix) and len(path.name) > len(suffix):
+            return path.with_name(path.name[: -len(suffix)])
+    return None
 
 
 def _is_sqlite_database(path: Path) -> bool:
@@ -252,8 +267,8 @@ def _copy_tree(source: Path, destination: Path) -> tuple[list[BackupMember], lis
             # the restored store is unusable even though every digest matches.
             # SQLite's own backup API takes a consistent snapshot instead.
             _copy_sqlite_snapshot(path, target)
-            continue
-        shutil.copyfile(path, target)
+        else:
+            shutil.copyfile(path, target)
         # A restored verifier that lost its executable bit is not a usable
         # verifier, and the deployment mounts it as an executable. Permission
         # bits are not part of a digest, so they are preserved explicitly.
