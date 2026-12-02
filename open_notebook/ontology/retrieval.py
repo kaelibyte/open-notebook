@@ -100,8 +100,9 @@ _DESIGNATION = re.compile(
     re.IGNORECASE,
 )
 _CLAUSE = re.compile(
+    # A named clause may be top level ("clause 5") or nested ("4.3.2").
     r"\b(?:clause|cl\.|section|§|par\.?|paragraph)\s*"
-    r"(?P<clause>\d+(?:\.\d+){1,5})\b",
+    r"(?P<clause>\d+(?:\.\d+){0,5})\b",
     re.IGNORECASE,
 )
 #: A dotted number followed by an engineering unit is a measurement, never a
@@ -1298,8 +1299,18 @@ async def _exit_target(
 
     if condition.clauses:
         edition = target["value"] if target and target["kind"] == "edition" else None
-        rows = _clause_target(view, condition.clauses, evidence_all, edition=edition)
-        if rows:
+        # A question naming both keeps both exits: the edition's requirements
+        # first, then the passage printed at the clause.
+        edition_rows = rows
+        clause_rows = _clause_target(
+            view, condition.clauses, evidence_all, edition=edition
+        )
+        rows = edition_rows + [
+            row
+            for row in clause_rows
+            if row.evidence_id not in {known.evidence_id for known in edition_rows}
+        ]
+        if clause_rows:
             target = {
                 "kind": "clause",
                 "value": condition.clauses[0],
@@ -1446,6 +1457,9 @@ def _claim_rows_for_edition(
         identifier = _loose(designation).removeprefix("urnracnontologyedition")
         keys |= {key for key in map(_loose, editions or {}) if identifier in key}
         keys.add(_loose(designation))
+    iri_names = {_loose(_edition_iri(key)) for key in keys}
+    if _loose(designation).startswith("urnracn"):
+        iri_names.add(_loose(designation))
     invoked: set[str] = set()
     for assertion in view.table("ontology_assertion"):
         identifier = str(assertion.get("key") or assertion.get("id"))
@@ -1455,9 +1469,6 @@ def _claim_rows_for_edition(
         edition = _text(_mapping(revision.get("metadata")).get("edition"))
         if belongs(edition):
             invoked.add(str(revision.get("assertion") or revision.get("assertion_key")))
-    #: The IRI every held edition of this designation exports under.
-    iri = _loose(_edition_iri(designation))
-    iri_names = {_loose(_edition_iri(key)) for key in (editions or {})} | {iri}
     for reference in view.table("ontology_reference"):
         # A reference stages its target as a canonical ``urn:racn:`` IRI; the
         # designation it was written as is kept on the resolution or, for an
@@ -1473,11 +1484,7 @@ def _claim_rows_for_edition(
             resolution = {"status": reference["resolution"]}
         candidates |= {_loose(name) for name in _resolution_names(resolution)}
         candidates.discard("")
-        matched = bool(candidates & ({wanted} | names))
-        if not matched:
-            matched = any(
-                candidate in iri_names or candidate == iri for candidate in candidates
-            )
+        matched = bool(candidates & ({wanted} | names | iri_names))
         if matched:
             owner = repository._as_id(reference.get("from_assertion")) or str(
                 reference.get("from_assertion_key") or ""
@@ -1515,6 +1522,59 @@ def _resolution_names(resolution: Mapping[str, Any]) -> list[str]:
                 if isinstance(value, str) and value.strip():
                     names.append(value)
     return names
+
+
+def _link_target(view: SnapshotView, link: Mapping[str, Any]) -> str:
+    """The claim a reference points at, whoever staged it.
+
+    A reference stages its target either as a direct claim pointer
+    (``to_assertion``) or, as the import pipeline does, as the canonical IRI
+    of the edition or family it names. In the second case every claim of that
+    record is a neighbour, found through the snapshot's own records: an
+    edition's claims state the edition they were read under, a family's
+    claims are its editions'.
+    """
+    direct = str(repository._as_id(link.get("to_assertion")) or "")
+    if direct:
+        return direct
+    target = str(link.get("target_iri") or "")
+    if not target.startswith("urn:racn:"):
+        return ""
+    table, _, identifier = target.removeprefix("urn:racn:").partition("/")
+    key = f"{table}:{identifier}"
+    wanted: set[str] = set()
+    if table == "ontology_edition":
+        row = view.record("ontology_edition", key)
+        if row is not None:
+            for name in _edition_names(key, row):
+                wanted.add(_loose(name))
+            family = _text(_mapping(row.get("metadata")).get("family"))
+            if family:
+                wanted.add(_loose(family))
+        claims = {
+            str(assertion.get("key") or assertion.get("id"))
+            for assertion in view.table("ontology_assertion")
+            if _loose(
+                _edition_of(view, str(assertion.get("key") or assertion.get("id")))
+            )
+            in wanted
+        }
+    elif table == "ontology_spec_family":
+        row = view.record("ontology_spec_family", key)
+        for name in (_edition_names(key, row) if row is not None else []) + [key]:
+            wanted.add(_loose(name))
+        claims = {
+            str(assertion.get("key") or assertion.get("id"))
+            for assertion in view.table("ontology_assertion")
+            if _loose(
+                _edition_of(view, str(assertion.get("key") or assertion.get("id")))
+            )
+            in wanted
+        }
+    else:
+        claims = set()
+    # One deterministic neighbour per reference keeps the hop bound meaningful.
+    return sorted(claims)[0] if claims else ""
 
 
 def _expand_graph(
@@ -1562,7 +1622,7 @@ def _expand_graph(
                     break
                 if str(link.get("resolution") or "") != "resolved":
                     continue
-                neighbour = str(repository._as_id(link.get("to_assertion")) or "")
+                neighbour = _link_target(view, link)
                 if not neighbour or neighbour in visited:
                     continue
                 visited.add(neighbour)

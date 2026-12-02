@@ -226,9 +226,17 @@ def _build() -> _Corpus:
     return corpus
 
 
-async def _stage_and_publish(items: list[StagedItem], notebooks: list[str]) -> str:
+async def _stage_and_publish(
+    items: list[StagedItem], notebooks: list[str], *, previous: str | None = None
+) -> str:
     result = await repo.stage_batch(
-        CORPUS, notebooks, items, expected_item_count=len(items)
+        CORPUS,
+        notebooks,
+        items,
+        expected_item_count=len(items),
+        batch_index=1 if previous is None else 2,
+        parent_snapshot=previous,
+        baseline_snapshot=previous,
     )
     snapshot = str(result["snapshot_id"])
     await repo.publish_snapshot(
@@ -236,8 +244,8 @@ async def _stage_and_publish(items: list[StagedItem], notebooks: list[str]) -> s
         snapshot,
         notebook_ids=notebooks,
         expected_item_count=len(items),
-        expected_binding_generation=0,
-        expected_previous_snapshot=None,
+        expected_binding_generation=0 if previous is None else 1,
+        expected_previous_snapshot=previous,
     )
     return snapshot
 
@@ -742,3 +750,78 @@ def test_exact_targets_keep_their_reading_order(corpus):
     pages = [row.page for row in exact]
     assert all(page is not None for page in pages)
     assert pages == sorted(pages)  # type: ignore[type-var]
+
+
+def test_an_explicitly_named_top_level_clause_is_a_target(corpus):
+    condition = retrieval.parse_condition("what does clause 5 require?")
+    assert condition.clauses == ("5",)
+    registry = _retrieve(corpus, "what does clause 5 require?")
+    target = registry.diagnostics["target"]
+    assert target["kind"] == "clause"
+    assert target["value"] == "5"
+    assert target["status"] == "held"
+    assert registry.rows[0].evidence_id == corpus.evidence_id("pressure")
+    assert registry.rows[0].clause == "5"
+
+
+def test_a_reference_to_another_edition_is_not_this_editions_evidence(corpus):
+    # A requirement of another standard that cites the 2019 edition is not
+    # evidence *of* the 2015 edition, and the other way round.
+    view = dbsupport.run(retrieval._view(_scope(corpus)))
+    editions = {
+        str(row.get("key") or row.get("id")): row
+        for row in view.table("ontology_edition")
+    }
+    key_2015 = next(k for k, row in editions.items() if "2015" in str(row.get("label")))
+    key_2019 = next(k for k, row in editions.items() if "2019" in str(row.get("label")))
+    evidence = view.table("ontology_evidence")
+    of_2015 = {
+        row.evidence_id
+        for row in retrieval._claim_rows_for_edition(
+            view, "ISO 1402:2015", evidence, "edition", editions=editions
+        )
+    }
+    # A question naming the 2019 edition never yields the 2015 edition's rows
+    # through a reference, only its own.
+    of_2019 = {
+        row.evidence_id
+        for row in retrieval._claim_rows_for_edition(
+            view, "ISO 1402:2019", evidence, "edition", editions=editions
+        )
+    }
+    assert key_2015 != key_2019
+    assert of_2015 and of_2019
+    assert not (of_2015 & of_2019)
+
+
+def test_the_graph_follows_a_reference_that_cites_an_edition(corpus):
+    """Imports stage a reference as a canonical target IRI, not a claim pointer."""
+    assertion = corpus.assertion_keys["pressure"]
+    view = dbsupport.run(retrieval._view(_scope(corpus)))
+    edition = next(
+        str(row.get("key"))
+        for row in view.table("ontology_edition")
+        if "2015" in str(row.get("label"))
+    )
+    iri = retrieval._edition_iri(edition)
+    link = {
+        "from_assertion": assertion,
+        "target_iri": iri,
+        "relation": "informative",
+        "resolution": "resolved",
+    }
+    assert not link.get("to_assertion")  # the shape a reference_item() stages
+    neighbour = retrieval._link_target(view, link)
+    reached = {
+        str(row.get("key"))
+        for row in view.table("ontology_assertion")
+        if retrieval._edition_of(view, str(row.get("key"))) == "ISO 1402:2015"
+    }
+    assert reached
+    assert neighbour in reached
+    # A reference to a claim pointer still resolves, and one to an unknown
+    # record resolves to nothing rather than to the wrong claim.
+    direct = {**link, "target_iri": None, "to_assertion": sorted(reached)[0]}
+    assert retrieval._link_target(view, direct) == sorted(reached)[0]
+    unknown = {**link, "target_iri": "urn:racn:ontology_edition/does-not-exist"}
+    assert retrieval._link_target(view, unknown) == ""
