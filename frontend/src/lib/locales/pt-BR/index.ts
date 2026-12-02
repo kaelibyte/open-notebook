@@ -1065,6 +1065,7 @@ export const ptBR = {
       snapshotPlaceholder: "A instantânea publicada ativa",
       hint: "Uma instantânea vazia lê a instantânea publicada ativa do corpus.",
       mandatory: "O corpus é obrigatório: os cadernos selecionados não conseguem indicar um por si.",
+      notebooksHint: "O espaço de trabalho lê os cadernos selecionados aqui. É necessário pelo menos um: nunca lê todos os cadernos por predefinição.",
     },
     outcomes: {
       Applies: "Aplica-se",

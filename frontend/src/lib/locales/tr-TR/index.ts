@@ -1065,6 +1065,7 @@ export const trTR = {
       snapshotPlaceholder: "Etkin yayımlanmış anlık görüntü",
       hint: "Boş bir anlık görüntü, külliyatın etkin yayımlanmış anlık görüntüsünü okur.",
       mandatory: "Külliyat zorunludur: seçilen not defterleri tek başına bir külliyat adlandıramaz.",
+      notebooksHint: "Çalışma alanı burada seçilen defterleri okur. En az biri gerekir: varsayılan olarak hiçbir zaman tüm defterleri okumaz.",
     },
     outcomes: {
       Applies: "Geçerli",

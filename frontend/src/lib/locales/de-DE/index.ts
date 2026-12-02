@@ -1068,6 +1068,7 @@ export const deDE = {
       snapshotPlaceholder: "Der aktive veröffentlichte Snapshot",
       hint: "Ein leerer Snapshot liest den aktiven veröffentlichten Snapshot des Korpus.",
       mandatory: "Das Korpus ist erforderlich: Die gewählten Notizbücher können allein keines benennen.",
+      notebooksHint: "Der Arbeitsbereich liest die hier gewählten Notizbücher. Mindestens eines ist nötig: standardmäßig liest er nie alle Notizbücher.",
     },
     outcomes: {
       Applies: "Gilt",

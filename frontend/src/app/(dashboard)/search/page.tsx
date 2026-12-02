@@ -251,6 +251,8 @@ export default function SearchPage() {
               onCorpusChange={setCorpusId}
               snapshot={reviewSnapshot}
               onSnapshotChange={setReviewSnapshot}
+              notebookIds={scopeNotebookIds}
+              onNotebookIdsChange={setScopeNotebookIds}
               disabled={ask.isStreaming}
             />
           </div>
@@ -644,25 +646,33 @@ export default function SearchPage() {
 }
 
 /**
- * The corpus and pinned snapshot an ontology read names.
+ * The corpus, notebooks and pinned snapshot an ontology read names.
  *
- * The corpus is mandatory and never inferred: the notebooks belong to any
- * number of corpora, so a request names the one it means. A pinned snapshot is
- * optional — the corpus' active published one is read when none is given — and
- * a snapshot that is not the active one is refused by the API rather than
- * read as a stale view.
+ * All three live here, above the tabs, because every tab that reads the
+ * ontology needs the same scope and a reader must be able to state it without
+ * first finding a control on another tab. The corpus is mandatory and never
+ * inferred: the notebooks belong to any number of corpora, so a request names
+ * the one it means. At least one notebook is mandatory too — the workspace
+ * never reads every notebook by default. A pinned snapshot is optional — the
+ * corpus' active published one is read when none is given — and a snapshot
+ * that is not the active one is refused by the API rather than read as a
+ * stale view.
  */
 function OntologyScopeControls({
   corpusId,
   onCorpusChange,
   snapshot,
   onSnapshotChange,
+  notebookIds,
+  onNotebookIdsChange,
   disabled,
 }: {
   corpusId: string
   onCorpusChange: (value: string) => void
   snapshot: string
   onSnapshotChange: (value: string) => void
+  notebookIds: string[]
+  onNotebookIdsChange: (ids: string[]) => void
   disabled: boolean
 }) {
   const { t } = useTranslation()
@@ -694,10 +704,24 @@ function OntologyScopeControls({
         />
         <p className="text-xs text-muted-foreground">{t('requirements.scope.hint')}</p>
       </div>
+      <div className="space-y-1 sm:col-span-2">
+        <NotebookScopeSelector
+          selectedIds={notebookIds}
+          onChange={onNotebookIdsChange}
+          disabled={disabled}
+        />
+        <p className="text-xs text-muted-foreground">{t('requirements.scope.notebooksHint')}</p>
+      </div>
       {!corpusId.trim() && (
         <p role="alert" className="sm:col-span-2 flex items-center gap-2 text-xs text-warn-deep">
           <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
           {t('requirements.scope.mandatory')}
+        </p>
+      )}
+      {corpusId.trim() && notebookIds.length === 0 && (
+        <p role="alert" className="sm:col-span-2 flex items-center gap-2 text-xs text-warn-deep">
+          <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
+          {t('requirements.mandatoryScope')}
         </p>
       )}
     </div>

@@ -1065,6 +1065,7 @@ export const enUS = {
       snapshotPlaceholder: "The active published snapshot",
       hint: "An empty snapshot reads the corpus' active published one.",
       mandatory: "The corpus is required: the selected notebooks cannot name one on their own.",
+      notebooksHint: "The workspace reads the notebooks selected here. At least one is required: it never reads every notebook by default.",
     },
     outcomes: {
       Applies: "Applies",

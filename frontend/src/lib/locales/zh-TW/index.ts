@@ -1065,6 +1065,7 @@ export const zhTW = {
       snapshotPlaceholder: "目前已發佈的快照",
       hint: "留空時讀取該語料庫目前已發佈的快照。",
       mandatory: "必須指明語料庫：所選筆記本本身無法指明是哪一個。",
+      notebooksHint: "工作區讀取在此選擇的筆記本。至少需要一個：它從不預設讀取全部筆記本。",
     },
     outcomes: {
       Applies: "適用",

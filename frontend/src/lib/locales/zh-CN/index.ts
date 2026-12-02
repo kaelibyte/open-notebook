@@ -1065,6 +1065,7 @@ export const zhCN = {
       snapshotPlaceholder: "当前已发布的快照",
       hint: "留空时读取该语料库当前已发布的快照。",
       mandatory: "必须指明语料库：所选笔记本本身无法指明是哪一个。",
+      notebooksHint: "工作区读取在此选择的笔记本。至少需要一个：它从不默认读取全部笔记本。",
     },
     outcomes: {
       Applies: "适用",

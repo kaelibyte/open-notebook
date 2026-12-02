@@ -1065,6 +1065,7 @@ export const plPL = {
       snapshotPlaceholder: "Aktywny opublikowany zrzut",
       hint: "Pusty zrzut oznacza aktywny opublikowany zrzut korpusu.",
       mandatory: "Korpus jest wymagany: wybrane notatniki same go nie wskazują.",
+      notebooksHint: "Obszar roboczy czyta zaznaczone tutaj zeszyty. Wymagany jest co najmniej jeden: domyślnie nigdy nie czyta wszystkich zeszytów.",
     },
     outcomes: {
       Applies: "Obowiązuje",

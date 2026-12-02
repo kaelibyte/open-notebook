@@ -1066,6 +1066,7 @@ export const esES = {
       snapshotPlaceholder: "La instantánea publicada activa",
       hint: "Una instantánea vacía lee la instantánea publicada activa del corpus.",
       mandatory: "El corpus es obligatorio: los cuadernos seleccionados no pueden nombrar uno por sí solos.",
+      notebooksHint: "El espacio de trabajo lee los cuadernos seleccionados aquí. Se requiere al menos uno: nunca lee todos los cuadernos de forma predeterminada.",
     },
     outcomes: {
       Applies: "Se aplica",

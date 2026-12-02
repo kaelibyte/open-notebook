@@ -1065,6 +1065,7 @@ export const itIT = {
       snapshotPlaceholder: "L'istantanea pubblicata attiva",
       hint: "Un'istantanea vuota legge l'istantanea pubblicata attiva del corpus.",
       mandatory: "Il corpus è obbligatorio: i quaderni selezionati non possono indicarne uno da soli.",
+      notebooksHint: "L'area di lavoro legge i quaderni selezionati qui. Ne serve almeno uno: non legge mai tutti i quaderni per impostazione predefinita.",
     },
     outcomes: {
       Applies: "Si applica",

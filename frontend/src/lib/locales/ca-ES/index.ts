@@ -1065,6 +1065,7 @@ export const caES = {
       snapshotPlaceholder: "La instantània publicada activa",
       hint: "Una instantània buida llegeix la instantània publicada activa del corpus.",
       mandatory: "El corpus és obligatori: els quaderns seleccionats no en poden indicar cap per si sols.",
+      notebooksHint: "L'espai de treball llegeix els quaderns seleccionats aquí. Cal almenys un: no llegeix mai tots els quaderns per defecte.",
     },
     outcomes: {
       Applies: "S'aplica",

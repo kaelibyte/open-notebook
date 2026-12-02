@@ -1065,6 +1065,7 @@ export const frFR = {
       snapshotPlaceholder: "L'instantané publié actif",
       hint: "Un instantané vide lit l'instantané publié actif du corpus.",
       mandatory: "Le corpus est obligatoire : les carnets sélectionnés ne peuvent pas en désigner un à eux seuls.",
+      notebooksHint: "L'espace de travail lit les carnets sélectionnés ici. Au moins un est requis : il ne lit jamais tous les carnets par défaut.",
     },
     outcomes: {
       Applies: "S'applique",
