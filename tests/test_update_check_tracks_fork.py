@@ -2,9 +2,10 @@
 Regression test for the update check behind GET /api/config (issue #38).
 
 The repository this fork ships from is private, so raw.githubusercontent.com
-answers 404 for its pyproject.toml. The check therefore reads the version this
-build publishes (`version.json`) from a URL that needs no repository access, and
-must never report an upstream version the fork did not release.
+answers 404 for its pyproject.toml. A release asset stays readable without
+repository access, so the check reads the version this build publishes from the
+version.json attached to its latest release, and must never report an upstream
+version the fork did not release.
 """
 
 import inspect
@@ -14,6 +15,7 @@ import pytest
 
 from api.routers import config as config_module
 from open_notebook.utils.version_utils import (
+    UPDATE_RELEASE_ASSET_URL,
     UPDATE_REPOSITORY_URL,
     compare_versions,
     parse_released_version,
@@ -62,12 +64,16 @@ class TestUpdateCheckTargetsTheFork:
         source = inspect.getsource(config_module)
         assert "lfnovo" not in source
 
-    def test_default_version_url_is_the_forks_published_data(self):
+    def test_default_version_url_is_the_forks_release_asset(self):
         url = config_module.get_update_version_url()
+        assert url == UPDATE_RELEASE_ASSET_URL
+        # A release asset, not a raw repository file: raw.githubusercontent.com
+        # needs repository access for a private repository and would answer 404.
         assert url == (
-            "https://raw.githubusercontent.com/kaelibyte/open-notebook"
-            "/main/version.json"
+            "https://github.com/kaelibyte/open-notebook"
+            "/releases/latest/download/version.json"
         )
+        assert "raw.githubusercontent.com" not in url
 
     def test_version_url_can_be_overridden(self, monkeypatch):
         monkeypatch.setenv(

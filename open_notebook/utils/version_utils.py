@@ -11,19 +11,25 @@ import requests  # type: ignore
 import tomli
 from packaging.version import parse as parse_version
 
-# The repository this build tracks for updates. The fork publishes its own
+# The repository this build tracks for releases. The fork publishes its own
 # releases, so the check must not answer with an upstream version the fork
 # never published.
 UPDATE_REPOSITORY_URL = "https://github.com/kaelibyte/open-notebook"
 
+# A release asset is readable without repository access, even when the
+# repository is private: the browser download URL redirects to storage that
+# needs no credentials.
+UPDATE_RELEASE_ASSET_URL = (
+    UPDATE_REPOSITORY_URL + "/releases/latest/download/version.json"
+)
+
 
 def parse_released_version(publishing_data: dict) -> str:
     """
-    Read the version out of the release data a public repository publishes.
+    Read the version out of the release data this build publishes.
 
-    The data carries the release configuration this repository ships and the
-    version of the ``pyproject.toml`` it released, so a reader learns what was
-    published without fetching anything from a private repository.
+    The data carries the version of the ``pyproject.toml`` this build released,
+    so a reader learns what was published without repository access.
 
     Args:
         publishing_data (dict): Parsed ``version.json`` contents
@@ -56,13 +62,13 @@ async def get_published_version_async(
     repository access (async).
 
     This is what the update check uses: unlike the ``pyproject.toml`` readers
-    below, it only needs a public URL, so a private repository can publish its
-    own releases.
+    below, it only needs a public URL such as a release asset, so a private
+    repository can publish its own releases.
 
     Args:
         version_url (str): URL of the published ``version.json``
         headers (dict, optional): Extra request headers, e.g. an
-            ``Authorization`` token for a private repository
+            ``Authorization`` token for a URL that needs one
 
     Returns:
         str: The published version string
@@ -74,7 +80,8 @@ async def get_published_version_async(
     """
     import httpx
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    # follow_redirects: a release asset URL redirects to its storage location.
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
         response = await client.get(version_url, headers=headers)
         response.raise_for_status()
 

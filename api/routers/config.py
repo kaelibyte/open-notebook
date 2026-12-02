@@ -10,6 +10,7 @@ from loguru import logger
 
 from open_notebook.database.repository import repo_query
 from open_notebook.utils.version_utils import (
+    UPDATE_RELEASE_ASSET_URL,
     UPDATE_REPOSITORY_URL,
     compare_versions,
     get_published_version_async,
@@ -18,15 +19,13 @@ from open_notebook.utils.version_utils import (
 router = APIRouter()
 
 # Where this build publishes the version it released. The repository is private,
-# so the update check reads this file over a public URL instead of fetching
-# pyproject.toml from the repository; set the URL to track a different install.
+# so the check reads the version.json attached to the latest release, which is
+# reachable without repository access; set the URL to track a different install.
 UPDATE_VERSION_URL_ENV = "OPEN_NOTEBOOK_UPDATE_VERSION_URL"
-DEFAULT_UPDATE_VERSION_URL = (
-    "https://raw.githubusercontent.com/kaelibyte/open-notebook/main/version.json"
-)
+DEFAULT_UPDATE_VERSION_URL = UPDATE_RELEASE_ASSET_URL
 
-# Optional token for the version check. Only needed when the version URL points
-# at a private location; no token is read from or sent to anything else.
+# Optional token for the version check. Not needed for the default release asset;
+# set it only when the version URL points at a location that requires one.
 UPDATE_VERSION_TOKEN_ENV = "OPEN_NOTEBOOK_UPDATE_VERSION_TOKEN"
 
 # In-memory cache for version check results
