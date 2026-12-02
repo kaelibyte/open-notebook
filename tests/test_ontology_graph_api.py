@@ -7,11 +7,13 @@ rather than a generic ``500``, a malformed parameter is a ``400``, and the
 body each route reads is the one the client sends.
 """
 
+from typing import cast
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.types import ExceptionHandler
 
 from api.auth import PasswordAuthMiddleware
 from api.main import (
@@ -56,9 +58,18 @@ def _app() -> FastAPI:
         PasswordAuthMiddleware,
         excluded_paths=["/health", "/docs", "/openapi.json"],
     )
-    app.add_exception_handler(NotFoundError, not_found_error_handler)
-    app.add_exception_handler(InvalidInputError, invalid_input_error_handler)
-    app.add_exception_handler(OpenNotebookError, open_notebook_error_handler)
+    # The production handlers are typed for their own error, which requests
+    # one error class each: Starlette's registry asks for a handler of any
+    # exception, so the registration is narrowed here rather than the handler.
+    app.add_exception_handler(
+        NotFoundError, cast(ExceptionHandler, not_found_error_handler)
+    )
+    app.add_exception_handler(
+        InvalidInputError, cast(ExceptionHandler, invalid_input_error_handler)
+    )
+    app.add_exception_handler(
+        OpenNotebookError, cast(ExceptionHandler, open_notebook_error_handler)
+    )
     include_ontology_router(app)
     return app
 
