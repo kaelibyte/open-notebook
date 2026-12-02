@@ -244,6 +244,35 @@ describe('RequirementsWorkspace', () => {
     expect(mockEvaluate).not.toHaveBeenCalled()
   })
 
+  it('evaluates the snapshot the scope names, not silently the active one', async () => {
+    mockEvaluate.mockResolvedValue({
+      matrix_id: FOUR.matrix_id,
+      corpus_id: FOUR.corpus_id,
+      snapshot_id: FOUR.snapshot_id,
+      profile_sha256: 'p',
+      scope_sha256: 's',
+      result_sha256: 'r',
+      matrix: FOUR,
+    })
+    withClient(
+      <RequirementsWorkspace
+        corpusId="ontology_corpus:coolant-hose"
+        notebookIds={['notebook:a']}
+        snapshotId="ontology_snapshot:3ed0c95ab41f"
+      />,
+    )
+
+    fireEvent.change(screen.getByLabelText(/requirements\.profile\.drawing/), { target: { value: 'D-4711' } })
+    fireEvent.change(screen.getByLabelText(/requirements\.profile\.revision/), { target: { value: 'C' } })
+    fireEvent.click(screen.getByRole('button', { name: 'requirements.evaluate' }))
+
+    await waitFor(() =>
+      expect(mockEvaluate).toHaveBeenCalledWith(
+        expect.objectContaining({ snapshot_id: 'ontology_snapshot:3ed0c95ab41f' }),
+      ),
+    )
+  })
+
   it('requires the drawing and its revision', () => {
     withClient(<RequirementsWorkspace corpusId="ontology_corpus:coolant-hose" notebookIds={['notebook:a']} />)
 

@@ -111,6 +111,13 @@ export function missingFields(draft: ProfileDraft, notebookIds: string[]): strin
 export interface RequirementsWorkspaceProps {
   corpusId: string
   notebookIds: string[]
+  /**
+   * The snapshot the shared scope names. An empty value evaluates the corpus'
+   * active published snapshot; a named one must be that same snapshot, and the
+   * API refuses one that is not, so a superseded pin is reported rather than
+   * silently evaluated against what is in force now.
+   */
+  snapshotId?: string | null
   /** Who is asking, recorded with the matrix; the server never fills it. */
   reviewer?: string
   /** The matrix the page opened with, if any. */
@@ -132,6 +139,7 @@ export interface RequirementsWorkspaceProps {
 export function RequirementsWorkspace({
   corpusId,
   notebookIds,
+  snapshotId = null,
   reviewer,
   initialMatrixId,
   onMatrixChange,
@@ -146,12 +154,12 @@ export function RequirementsWorkspace({
   const missing = missingFields(draft, notebookIds)
 
   const scope: OntologyScope = { corpusId, notebookIds }
-  const scopeKey = JSON.stringify([corpusId, notebookIds])
+  const scopeKey = JSON.stringify([corpusId, notebookIds, snapshotId])
 
-  // A matrix belongs to the corpus and notebooks it was evaluated under. When
-  // either changes, the result is no longer what this page is showing, so it is
-  // cleared instead of presented under the new scope (and its evidence links
-  // could only open under the old one).
+  // A matrix belongs to the corpus, notebooks and snapshot it was evaluated
+  // under. When any of them changes, the result is no longer what this page is
+  // showing, so it is cleared instead of presented under the new scope (and its
+  // evidence links could only open under the old one).
   const shownScope = useRef<string | null>(null)
   useEffect(() => {
     if (shownScope.current !== null && shownScope.current !== scopeKey) {
@@ -183,6 +191,7 @@ export function RequirementsWorkspace({
         notebook_ids: notebookIds,
         profile: profileBody(draft),
         ...(reviewer ? { session: { reviewed_by: reviewer } } : {}),
+        ...(snapshotId ? { snapshot_id: snapshotId } : {}),
       }),
     onSuccess: (result) => {
       setMatrix(result.matrix)

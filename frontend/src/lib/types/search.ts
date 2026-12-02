@@ -53,7 +53,13 @@ export interface AskRequest {
   corpus_id?: string
   /** Pin a snapshot; it must be the corpus' active published one. */
   snapshot_id?: string
-  /** Embedding discovery over scoped evidence. */
+  /**
+   * Embedding discovery over scoped evidence. The Ask route names this
+   * `vector`; `vector_discovery` is the Search route's name for the same
+   * option (`POST /search`), so both are declared and each route reads its own.
+   */
+  vector?: boolean
+  /** Search route only: embedding discovery over scoped evidence. */
   vector_discovery?: boolean
   /** How many evidence records the request reads. */
   limit?: number

@@ -165,6 +165,52 @@ def test_a_page_count_is_the_documents_own_not_the_tree_root(tmp_path: Path):
     assert viewer.page_count(path) == 5
 
 
+def test_page_text_that_prints_the_page_markers_adds_no_page(tmp_path: Path):
+    """A content stream is not part of the page tree, however it is spelled."""
+    path = tmp_path / "trap.pdf"
+    build_pdf([["/Type /Page << /Count 99 >> /Type /Pages"]], path)
+
+    assert viewer.page_count(path) == 1
+
+
+def test_page_text_between_stream_markers_is_not_a_dictionary(tmp_path: Path):
+    path = tmp_path / "markers-in-content.pdf"
+    path.write_bytes(
+        b"%PDF-1.4\n1 0 obj << /Type /Pages /Kids [2 0 R] /Count 1 >> endobj\n"
+        b"2 0 obj << /Type /Page /Parent 1 0 R /Contents 3 0 R >> endobj\n"
+        b"3 0 obj << /Length 40 >>\nstream\nBT (/Type /Page) ET << /Count 99 >>\n"
+        b"endstream\nendobj\n%%EOF"
+    )
+
+    assert viewer.page_count(path) == 1
+
+
+def test_pages_stored_only_in_object_streams_are_counted_from_the_tree(
+    tmp_path: Path,
+):
+    """A page object the file compresses is still counted by its tree's count."""
+    path = tmp_path / "compressed.pdf"
+    path.write_bytes(
+        b"%PDF-1.5\n1 0 obj << /Type /Pages /Kids [3 0 R] /Count 12 >> endobj\n"
+        b"3 0 obj << /Length 20 >>\nstream\n(x)\nendstream\nendobj\n%%EOF"
+    )
+
+    assert viewer.page_count(path) == 12
+
+
+def test_a_file_without_a_page_tree_has_no_page_count(tmp_path: Path):
+    """No `/Pages` node and no page object means no page can be linked.
+
+    Every PDF states its page count in its page tree. A file that does not is
+    one the counter cannot vouch for, and no page link is offered for it rather
+    than a guess.
+    """
+    path = tmp_path / "not-a-real-pdf.pdf"
+    path.write_bytes(b"%PDF-1.4\nnot a page tree\n%%EOF")
+
+    assert viewer.page_count(path) is None
+
+
 def test_an_office_document_shows_its_structure_and_claims_no_page(tmp_path: Path):
     docx = tmp_path / "annex.docx"
     docx.write_bytes(b"PK\x03\x04 not really a package")

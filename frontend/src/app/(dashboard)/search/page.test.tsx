@@ -72,6 +72,10 @@ vi.mock('@/lib/hooks/use-modal-manager', () => ({
   useModalManager: vi.fn(),
 }))
 
+vi.mock('sonner', () => ({
+  toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() },
+}))
+
 const mockUseSearch = vi.mocked(useSearch)
 const mockUseModalManager = vi.mocked(useModalManager)
 const mockUseModelDefaults = vi.mocked(useModelDefaults)
@@ -92,8 +96,7 @@ function askQuestion() {
   fireEvent.click(screen.getByRole('button', { name: 'searchPage.ask' }))
 }
 
-describe('SearchPage', () => {
-  beforeEach(() => {
+function mockPageHooks() {
     vi.clearAllMocks()
     mockUseSearchParams.mockReturnValue(
       new URLSearchParams('mode=search') as ReturnType<typeof useSearchParams>,
@@ -130,7 +133,10 @@ describe('SearchPage', () => {
       mutate: vi.fn(),
     } as unknown as ReturnType<typeof useSearch>)
     mockUseModalManager.mockReturnValue({ openModal } as unknown as ReturnType<typeof useModalManager>)
-  })
+}
+
+describe('SearchPage', () => {
+  beforeEach(mockPageHooks)
 
   it('opens the record that matched instead of its parent source', () => {
     render(<SearchPage />)

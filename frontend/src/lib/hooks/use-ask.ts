@@ -261,7 +261,9 @@ export function useAsk() {
               retrieval_mode: 'ontology' as const,
               corpus_id: options.ontology.corpusId,
               notebook_ids: options.notebookIds ?? [],
-              vector_discovery: options.ontology.vector ?? false,
+              // The Ask route reads the ontology vector option as `vector`;
+              // `vector_discovery` is the Search route's name for it.
+              vector: options.ontology.vector ?? false,
               ...(options.ontology.snapshotId ? { snapshot_id: options.ontology.snapshotId } : {}),
               ...(options.ontology.limit ? { limit: options.ontology.limit } : {})
             }

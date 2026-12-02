@@ -41,6 +41,23 @@ export function tabFromSearchParams(params: { get(name: string): string | null }
   return rawMode === 'search' ? 'search' : 'ask'
 }
 
+/**
+ * Whether the Ask controls may run.
+ *
+ * Keyword and graph retrieval in ontology mode need no embedding model, so
+ * Requirements mode with a named corpus can ask without one; the ordinary Ask
+ * still requires an embedding model, and Requirements mode with no corpus
+ * cannot ask at all (it would be sent as an ordinary question).
+ */
+export function askAvailability(
+  hasEmbeddingModel: boolean,
+  requirementsEnabled: boolean,
+  corpusId: string,
+): boolean {
+  const asksFromOntology = requirementsEnabled && Boolean(corpusId.trim())
+  return hasEmbeddingModel || asksFromOntology
+}
+
 export default function SearchPage() {
   const { t } = useTranslation()
   // URL params
@@ -103,6 +120,7 @@ export default function SearchPage() {
   }
 
   const hasEmbeddingModel = !!modelDefaults?.default_embedding_model
+  const canAsk = askAvailability(hasEmbeddingModel, requirementsEnabled, corpusId)
 
   // Ask runs on the tools model; like the backend, fall back to the chat model when none is set
   const defaultAskModel = modelDefaults?.default_tools_model || modelDefaults?.default_chat_model || ''
@@ -277,7 +295,7 @@ export default function SearchPage() {
                     onKeyDown={(e) => {
                       // Submit on Cmd/Ctrl+Enter
                       if (
-                        hasEmbeddingModel &&
+                        canAsk &&
                         (e.metaKey || e.ctrlKey) &&
                         e.key === 'Enter' &&
                         !ask.isStreaming &&
@@ -291,7 +309,7 @@ export default function SearchPage() {
                     rows={3}
                     aria-label={t('common.accessibility.enterQuestion')}
                   />
-                  {hasEmbeddingModel && (
+                  {canAsk && (
                     <p className="text-xs text-muted-foreground">{t('searchPage.pressToSubmit')}</p>
                   )}
                 </div>
@@ -304,7 +322,7 @@ export default function SearchPage() {
                 />
 
                 {/* Models Display */}
-                {!hasEmbeddingModel ? (
+                {!canAsk ? (
                   <div className="flex items-center gap-2 p-3 text-sm text-warn bg-warn-tint rounded-md">
                     <AlertCircle className="h-4 w-4" />
                     <span>{t('searchPage.noEmbeddingModel')}</span>
@@ -606,6 +624,7 @@ export default function SearchPage() {
               <RequirementsWorkspace
                 corpusId={corpusId.trim()}
                 notebookIds={scopeNotebookIds}
+                snapshotId={reviewSnapshot.trim() || null}
                 initialMatrixId={matrixId}
                 onMatrixChange={setMatrixId}
               />

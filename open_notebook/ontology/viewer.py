@@ -191,13 +191,37 @@ def target(locator: Mapping[str, Any] | None) -> Target:
 # What the browser can show
 
 
+#: PDF dictionaries the page counter reads, matched with nesting. The closing
+#: marker is tried first: ``[^<>]`` alone would consume the first ``<`` of a
+#: nested ``<<``, and the walk would then run straight past the close of the
+#: outer dictionary and swallow whatever records follow. A stream *body* never
+#: opens one (it is removed before the walk).
+_PDF_DICTIONARY = re.compile(rb"<<(?:>>|<<|[^<>])*>>", re.S)
+_PDF_PAGE_TYPE = re.compile(rb"/Type\s*/Page(?![s\w])")
+_PDF_PAGES_TYPE = re.compile(rb"/Type\s*/Pages(?![s\w])")
+_PDF_COUNT = re.compile(rb"/Count\s+(\d+)")
+#: ``stream`` opens a stream body and ``endstream`` closes it. The spec puts an
+#: end-of-line marker after ``stream``, but files in the wild (and this
+#: repository's own fixture builder) write ``stream\n…endstream`` with no
+#: marker before ``endstream``, so both are accepted.
+_STREAM_BODY = re.compile(rb"stream(?:\r\n|\n|\r)(.*?)endstream", re.S)
+
+
 def page_count(path: Path) -> int | None:
     """A PDF's own page count, or ``None`` when it cannot be read.
 
-    Counted from ``/Type /Page`` markers rather than through a PDF library: the
-    count exists to refuse a ``#page=`` link that would open nothing, so a file
-    that cannot be read conservatively has no page link. ``/Type /Pages`` (the
-    tree root) and ``/Type /Pages``-like names do not match.
+    Read from the document's page tree, not from its bytes: every dictionary in
+    the file is inspected, a dictionary whose ``/Type`` is ``/Pages`` is a tree
+    node carrying its own ``/Count``, and a ``/Type /Page`` is one page. Text
+    inside a stream body is not a dictionary, so a content stream that prints
+    ``/Type /Page`` cannot add a page, and a page's own entry does not nest, so
+    it cannot be counted twice.
+
+    The tree root's ``/Count`` is the answer when the file states it: a page
+    tree node must carry one, and it counts every page beneath it however the
+    pages themselves are stored (or compressed). ``None`` means the file states
+    no page tree (or could not be read), which is answered by offering no page
+    link rather than a count nobody can vouch for.
     """
     try:
         with path.open("rb") as handle:
@@ -206,7 +230,29 @@ def page_count(path: Path) -> int | None:
         return None
     if not data.startswith(b"%PDF"):
         return None
-    return len(re.findall(rb"/Type\s*/Page(?![s\w])", data))
+    # The dictionaries around a stream object (`<< /Length 12 >> stream …
+    # endstream`) are outside the body and stay. Uncompressed page text that
+    # prints the same markers is protected by the dictionary walk, which only
+    # reads a balanced `<< … >>` run.
+    outside = _STREAM_BODY.sub(b" ", data)
+    nodes: list[int] = []
+    pages = 0
+    for match in _PDF_DICTIONARY.finditer(outside):
+        dictionary = match.group(0)
+        # A page tree node and a page both carry a `/Type`, and its `/Count`
+        # lives in a dictionary nested inside it: classify by the tree node
+        # first, or the root would be counted as one page and its count lost.
+        if _PDF_PAGES_TYPE.search(dictionary):
+            count = _PDF_COUNT.search(dictionary)
+            if count is not None:
+                nodes.append(int(count.group(1)))
+        elif _PDF_PAGE_TYPE.search(dictionary):
+            pages += 1
+    if nodes:
+        return max(nodes)
+    # Without a tree the file does not state its page count, and a partial
+    # count would offer a page link for a document nobody can vouch for.
+    return None
 
 
 def render_kind(media_type: str | None, filename: str | None) -> str:
