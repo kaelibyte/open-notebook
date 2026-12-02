@@ -408,7 +408,10 @@ def rollout_report(
     unresolved_by_stage: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """The full staged rollout: one stage report, plus the corpus total."""
-    inventory = inventory or scan_inventory(root, manifest, verify_hashes=False)
+    # Hashes are verified: an operator releases on this report, and a file that
+    # changed after it was reviewed must not read as matched because the digest
+    # was never compared. The scan is local, so the cost is a directory walk.
+    inventory = inventory or scan_inventory(root, manifest, verify_hashes=True)
     undeclared = list(held) if held is not None else held_files(root)
     stages: list[dict[str, Any]] = []
     for stage in STAGES:

@@ -428,6 +428,18 @@ def scan_inventory(
                 continue
             if measured != info.st_size:
                 item.notes.append("size changed while hashing")
+            if entry.sha256 and entry.sha256 != item.sha256:
+                # The manifest names the exact bytes the operator reviewed. A
+                # file that no longer hashes to it is not the reviewed file,
+                # and a release must not treat it as matched.
+                item.outcome = UNRESOLVED
+                item.reason = "digest_mismatch"
+                item.detail = (
+                    f"{entry.key} does not match the manifest digest "
+                    f"(expected {entry.sha256}, measured {item.sha256})"
+                )
+                inventory.items.append(item)
+                continue
         item.outcome = MATCHED
         inventory.items.append(item)
     return inventory

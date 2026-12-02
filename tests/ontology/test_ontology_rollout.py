@@ -330,3 +330,40 @@ def test_an_undeclared_held_file_blocks_the_stage(tmp_path: Path) -> None:
     ]
     assert pilot["release_ready"] is False
     assert "undeclared_held_files" in pilot["blocking"]
+
+
+def test_a_file_that_changed_since_the_manifest_blocks_the_stage(
+    tmp_path: Path,
+) -> None:
+    """A release must not be reported ready from stale, unverified bytes.
+
+    The rollout used to scan with ``verify_hashes=False``, so a file edited
+    after it was reviewed still read as matched and its stage could be
+    released.
+    """
+    import hashlib
+
+    root = tmp_path / "changed"
+    (root / "pilot").mkdir(parents=True)
+    spec = root / "pilot" / "hose.pdf"
+    spec.write_text("%PDF-1.4 the reviewed bytes")
+    digest = hashlib.sha256(spec.read_bytes()).hexdigest()
+    manifest = parse_manifest(
+        {
+            "corpus": "coolant",
+            "items": [
+                {"key": "pilot/hose.pdf", "collection": "pilot", "sha256": digest}
+            ],
+        }
+    )
+    # The rollout's own scan must verify: no inventory is injected here.
+    spec.write_text("%PDF-1.4 different bytes")
+    report = rollout.rollout_report(
+        manifest=manifest,
+        assertions_by_stage={"pilot": [_assertion()]},
+        root=root,
+    )
+    pilot = next(stage for stage in report["stages"] if stage["stage"] == "pilot")
+    assert pilot["inventory"]["counts"]["unresolved"] == 1
+    assert pilot["inventory"]["unresolved"][0]["reason"] == "digest_mismatch"
+    assert pilot["release_ready"] is False
