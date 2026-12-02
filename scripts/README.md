@@ -1,5 +1,20 @@
 # Scripts Documentation
 
+## ontology/
+
+Operator scripts for a protected ontology deployment (#25). They are not
+imported by the API or the worker. The full procedure is in
+[the release and recovery runbook](../docs/7-DEVELOPMENT/ontology-release-runbook.md).
+
+| Script | What it does |
+|---|---|
+| `backup.py` | `create` writes a complete backup of the database, import collection, data volume, configuration and verifier assets; `verify` re-hashes a restored one |
+| `recovery.py` | `feature-off` and `rollback` print their plans; `migrations` rehearses one schema down/up on a disposable database |
+| `archive.py` | `archive` writes the immutable verification archive of a release; `verify` re-hashes it and checks the installed verifier |
+| `replay.py` | Replays the archived semantic checks offline and verifies the certificate with `oo-cert` |
+| `rollout.py` | Reconciles held files against the manifest and reports review coverage per stage |
+| `validate_compose.py` | Validates the resolved protected or hosted Compose model |
+
 ## export_docs.py
 
 Consolidates markdown documentation files for use with ChatGPT or other platforms with file upload limits.

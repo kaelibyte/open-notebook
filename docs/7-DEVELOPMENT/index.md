@@ -26,6 +26,7 @@ The normative rules for coding agents (and humans in a hurry) are in the `AGENTS
 | [Security](security.md) | Query, template and file-handling safety; secrets; review checklist |
 | [Design Principles](design-principles.md) | Engineering practices and anti-patterns |
 | [Decision Records](decisions/README.md) | ADRs and PDRs: why things are the way they are |
+| [Ontology Release and Recovery Runbook](ontology-release-runbook.md) | Rehearse backup, restore, rollback and schema down/up, then release the corpus in reviewed stages and replay a release offline |
 | [VISION.md](../../VISION.md) | Product identity, current posture and priorities |
 | [Maintainer Guide](maintainer-guide.md) | Triage, reviews, labels |
 

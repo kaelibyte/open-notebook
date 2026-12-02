@@ -1,0 +1,239 @@
+"""Tests for offline replay of an archived bundle.
+
+The replay is the acceptance criterion an operator runs on an air-gapped
+machine: the archived semantic checks re-run from the archive alone, the
+archived certificate verifies with an independent checker, and a synthesised
+tampered certificate is rejected. A check that could not be made is reported
+``unsupported``, never ``passed``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import stat
+import sys
+from pathlib import Path
+
+import pytest
+
+from open_notebook.ontology import archive, replay
+from open_notebook.ontology.config import OntologySettings
+
+STUBS = Path(__file__).parent
+
+
+def _install_stub(source: Path, destination: Path) -> Path:
+    """Copy a stub with an absolute interpreter line.
+
+    The deployment runs the verifier with an empty PATH, so a stub whose
+    shebang is ``/usr/bin/env python3`` cannot start. The fixture rewrites it
+    to the interpreter running the tests.
+    """
+    text = source.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    lines[0] = f"#!{sys.executable}"
+    destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    destination.chmod(destination.stat().st_mode | stat.S_IEXEC)
+    return destination
+
+
+@pytest.fixture()
+def verified(tmp_path: Path) -> dict[str, object]:
+    """A complete archive with a certificate, a stub verifier and a stub checker."""
+    binary = _install_stub(STUBS / "stub_verifier.py", tmp_path / "open-ontologies")
+    checker = _install_stub(STUBS / "stub_cert.py", tmp_path / "oo-cert")
+    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    documents = {
+        "base.ttl": "# baseline\n",
+        "candidate.ttl": "@prefix ex: <http://example.org/> .\nex:a a ex:B .\n",
+        "schema.ttl": "# axioms\n",
+        "shapes.ttl": "# shapes\n",
+    }
+    digests = {
+        name: hashlib.sha256(text.encode()).hexdigest()
+        for name, text in documents.items()
+    }
+    certificate = {
+        "cert/asserted.tsv": "<http://example.org/alice>\t<p>\t<b>\n",
+        "cert/derivations.tsv": "rdfs2\t<http://example.org/alice>\t<http://example.org/Agent>\n",
+        "cert/scope.tsv": "oo-scope/1\n2.1.0\nowl-rl\n",
+    }
+    asserted = certificate["cert/asserted.tsv"].encode()
+    certificate["cert/asserted.sha256"] = hashlib.sha256(asserted).hexdigest() + "\n"
+    directory = tmp_path / "archive"
+    archive.write_archive(
+        directory,
+        snapshot={
+            "id": "snapshot:abc",
+            "active_id": "snapshot:base",
+            "corpus_id": "corpus:1",
+            "shapes_version": "shapes-v1",
+            "mapping_version": "mapping-v1",
+        },
+        scope=["notebook:1"],
+        documents=documents,
+        export_digests=digests,
+        certificate=certificate,
+        tool_version="2.1.0",
+        tool_sha256=digest,
+        profile="owl-rl",
+    )
+    settings = OntologySettings(
+        enabled=True,
+        verifier_path=str(binary),
+        verifier_sha256=digest,
+        verifier_version="2.1.0",
+        verifier_scratch_root=tmp_path / "scratch",
+    )
+    return {
+        "archive": directory,
+        "settings": settings,
+        "checker": checker,
+        "binary": binary,
+        "digest": digest,
+    }
+
+
+def test_replay_reruns_every_semantic_check(verified: dict[str, object]) -> None:
+    report = replay.replay(
+        verified["archive"],  # type: ignore[arg-type]
+        verified["settings"],  # type: ignore[arg-type]
+        checker=verified["checker"],  # type: ignore[arg-type]
+    )
+    statuses = {check["check"]: check["status"] for check in report.checks}
+    assert statuses == {
+        "plan": replay.PASSED,
+        "shacl": replay.PASSED,
+        "base_reasoning": replay.PASSED,
+        "candidate_reasoning": replay.PASSED,
+    }
+    assert report.problems == []
+    assert report.snapshot["id"] == "snapshot:abc"
+    assert report.snapshot["active_id"] == "snapshot:base"
+
+
+def test_replay_verifies_the_certificate_and_rejects_tampering(
+    verified: dict[str, object],
+) -> None:
+    report = replay.replay(
+        verified["archive"],  # type: ignore[arg-type]
+        verified["settings"],  # type: ignore[arg-type]
+        checker=verified["checker"],  # type: ignore[arg-type]
+    )
+    certificate = report.certificate
+    assert certificate["status"] == replay.PASSED
+    assert certificate["positive"]["output"]["theorem"] == "OOCert.certificate_sound"
+    assert certificate["tampered"]["status"] == replay.FAILED
+    assert report.ok
+    assert report.supported
+
+
+def test_without_a_checker_the_certificate_is_unsupported_not_passed(
+    verified: dict[str, object],
+) -> None:
+    report = replay.replay(
+        verified["archive"],  # type: ignore[arg-type]
+        verified["settings"],  # type: ignore[arg-type]
+        checker=None,
+        run_checks=False,
+    )
+    assert report.certificate["status"] == replay.UNSUPPORTED
+    assert "oo-cert" in report.certificate["reason"]
+    # An unresolved certificate never counts as a clean result.
+    assert not report.ok
+    assert report.supported
+
+
+def test_a_modified_archive_stops_before_replaying(verified: dict[str, object]) -> None:
+    directory = verified["archive"]
+    assert isinstance(directory, Path)
+    (directory / "documents" / "candidate.ttl").write_text("tampered", encoding="utf-8")
+    report = replay.replay(
+        directory,
+        verified["settings"],  # type: ignore[arg-type]
+        checker=verified["checker"],  # type: ignore[arg-type]
+    )
+    assert report.problems
+    assert report.checks == []
+    assert not report.ok
+
+
+def test_a_verifier_that_disagrees_is_reported_as_a_failure(
+    verified: dict[str, object], tmp_path: Path
+) -> None:
+    """A SHACL run that reports a violation is a failed check, not a pass."""
+    script = tmp_path / "failing-verifier"
+    source = (STUBS / "stub_verifier.py").read_text(encoding="utf-8")
+    source = source.replace(
+        'return {"conforms": True, "violation_count": 0, "verified": True}',
+        'return {"conforms": False, "violation_count": 1, "verified": True}',
+    )
+    lines = source.splitlines()
+    lines[0] = f"#!{sys.executable}"
+    script.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    digest = hashlib.sha256(script.read_bytes()).hexdigest()
+    settings = OntologySettings(
+        enabled=True,
+        verifier_path=str(script),
+        verifier_sha256=digest,
+        verifier_version="2.1.0",
+        verifier_scratch_root=tmp_path / "scratch2",
+    )
+    report = replay.replay(
+        verified["archive"],  # type: ignore[arg-type]
+        settings,
+        checker=verified["checker"],  # type: ignore[arg-type]
+    )
+    statuses = {check["check"]: check["status"] for check in report.checks}
+    assert statuses["shacl"] == replay.FAILED
+    assert statuses["plan"] == replay.PASSED
+    assert not report.ok
+    assert not report.supported
+
+
+def test_an_unconfigured_verifier_is_unsupported(
+    verified: dict[str, object], tmp_path: Path
+) -> None:
+    settings = OntologySettings(
+        enabled=True,
+        verifier_path=None,
+        verifier_scratch_root=tmp_path / "scratch3",
+    )
+    report = replay.replay(
+        verified["archive"],  # type: ignore[arg-type]
+        settings,
+        checker=verified["checker"],  # type: ignore[arg-type]
+    )
+    assert all(check["status"] == replay.UNSUPPORTED for check in report.checks)
+    assert not report.ok
+
+
+def test_preflight_matches_the_archived_build(verified: dict[str, object]) -> None:
+    contents = archive.verify_archive(verified["archive"])  # type: ignore[arg-type]
+    import os
+
+    # The preflight resolves the binary and its pin from the environment, so
+    # both must point at the stub for the comparison to be about the build.
+    previous = {
+        key: os.environ.get(key)
+        for key in (
+            "OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_PATH",
+            "OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_SHA256",
+            "OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_VERSION",
+        )
+    }
+    os.environ["OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_PATH"] = str(verified["binary"])
+    os.environ["OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_SHA256"] = str(verified["digest"])
+    os.environ["OPEN_NOTEBOOK_ONTOLOGY_VERIFIER_VERSION"] = "2.1.0"
+    try:
+        result = replay.preflight_matches(contents)
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+    assert result["status"] == replay.PASSED
+    assert result["profile"] == "owl-rl"
+    assert result["profile_matches"] is True

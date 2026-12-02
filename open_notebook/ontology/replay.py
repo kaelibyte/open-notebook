@@ -1,0 +1,542 @@
+"""Offline replay of an archived verification bundle (#25, step 9/9).
+
+An operator has to be able to take a released archive to an air-gapped machine
+with the pinned Open Ontologies assets and reproduce the review that approved
+it, without the Open Notebook database, the import collection, or the network.
+This module does that in three separable steps, each of which reports its
+outcome rather than raising past the first failure:
+
+``check_archive``
+    Re-hashes every member of the archive against its manifest and against the
+    export digests, and reports the snapshot ids, scope and tool/profile
+    metadata it carries. A tampered archive stops here.
+
+``replay_checks``
+    Runs the same verifier batches the semantic review ran — a plan against the
+    baseline, a SHACL validation, and both ``owl-rl`` closures with a
+    derivation certificate — from the archived ``base.ttl``,
+    ``candidate.ttl``, ``schema.ttl`` and ``shapes.ttl``. The verdicts are read
+    from the parsed records, exactly as the review reads them, so a replay that
+    disagrees with the archived verdicts is reported as a disagreement.
+
+``verify_certificate``
+    Runs the independent ``oo-cert`` checker over the archived certificate. It
+    accepts a supported certificate and rejects a modified one. A missing
+    checker, or an unsupported platform, is reported as ``unsupported`` — never
+    as a pass — so an unverifiable certificate is visible as unresolved.
+
+Nothing here writes to the database, and nothing here parses a request body: an
+operator runs it from the command line against a directory they extracted.
+"""
+
+from __future__ import annotations
+
+import json
+import platform
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from open_notebook.exceptions import ConfigurationError
+from open_notebook.ontology import archive as archive_module
+from open_notebook.ontology.config import OntologySettings
+from open_notebook.ontology.verifier import (
+    VerifierCommand,
+    VerifierProvenance,
+    VerifierRun,
+    preflight_verifier,
+    run_batch,
+)
+
+#: ``format`` of a replay report.
+REPLAY_FORMAT = "racn-replay-report/1"
+
+#: Outcomes a replay step reports. ``unsupported`` is distinct from ``failed``:
+#: it means the check could not be made, not that it was made and did not hold.
+PASSED = "passed"
+FAILED = "failed"
+UNSUPPORTED = "unsupported"
+
+#: The reasoning profile a closure comparison is only meaningful under.
+PROFILE = "owl-rl"
+
+
+def host_platform() -> str:
+    """The name the verifier lock uses for this machine."""
+    machine = platform.machine().lower()
+    if sys.platform == "linux" and machine in {"x86_64", "amd64"}:
+        return "linux-x86_64"
+    if sys.platform == "darwin" and machine in {"arm64", "aarch64"}:
+        return "darwin-aarch64"
+    if sys.platform == "darwin" and machine == "x86_64":
+        return "darwin-x86_64"
+    if sys.platform in {"win32", "cygwin"} and machine in {"x86_64", "amd64"}:
+        return "windows-x86_64"
+    return f"{sys.platform}-{machine}"
+
+
+@dataclass
+class ReplayReport:
+    """What one offline replay found, step by step."""
+
+    format: str = REPLAY_FORMAT
+    archive_dir: str = ""
+    archive_sha256: str | None = None
+    snapshot: dict[str, Any] = field(default_factory=dict)
+    archive: dict[str, Any] = field(default_factory=dict)
+    checks: list[dict[str, Any]] = field(default_factory=list)
+    certificate: dict[str, Any] = field(default_factory=dict)
+    problems: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        """True only when every step passed and nothing was left unresolved."""
+        if self.problems or not self.checks or not self.certificate:
+            return False
+        if any(check["status"] != PASSED for check in self.checks):
+            return False
+        return self.certificate.get("status") == PASSED
+
+    @property
+    def supported(self) -> bool:
+        """True when nothing failed, counting an unresolved check as a gap."""
+        if self.problems:
+            return False
+        if any(check["status"] == FAILED for check in self.checks):
+            return False
+        return self.certificate.get("status") != FAILED
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "format": self.format,
+            "archive_dir": self.archive_dir,
+            "archive_sha256": self.archive_sha256,
+            "snapshot": self.snapshot,
+            "archive": self.archive,
+            "checks": self.checks,
+            "certificate": self.certificate,
+            "problems": self.problems,
+            "ok": self.ok,
+            "supported": self.supported,
+        }
+
+
+def _record(run: VerifierRun, command: str) -> dict[str, Any]:
+    for record in run.records:
+        if record.get("command") == command:
+            result = record.get("result")
+            return dict(result) if isinstance(result, dict) else {}
+    return {}
+
+
+def _shacl_verdict(result: Mapping[str, Any]) -> tuple[str, str | None]:
+    """A SHACL run passes only on an explicit ``conforms`` true."""
+    if "error" in result:
+        return FAILED, str(result.get("error"))
+    if result.get("conforms") is not True:
+        violations = result.get("violation_count")
+        return FAILED, f"the candidate does not conform (violations: {violations})"
+    return PASSED, None
+
+
+def _reasoning_verdict(result: Mapping[str, Any]) -> tuple[str, str | None]:
+    if "error" in result:
+        return FAILED, str(result.get("error"))
+    if result.get("fixpoint_reached") is not True:
+        return FAILED, "reasoning did not reach a fixpoint"
+    if (result.get("profile_used") or PROFILE) != PROFILE:
+        return FAILED, f"reasoning ran under {result.get('profile_used')!r}"
+    return PASSED, None
+
+
+def _plan_verdict(result: Mapping[str, Any]) -> tuple[str, str | None]:
+    if "error" in result:
+        return FAILED, str(result.get("error"))
+    risk = result.get("risk_score")
+    if risk not in {"low", "medium", "high"}:
+        return FAILED, f"the plan reported no usable risk score: {risk!r}"
+    if risk == "high":
+        return FAILED, "the plan reports a high-risk change"
+    return PASSED, None
+
+
+def check_archive(directory: Path) -> tuple[archive_module.ArchiveContents, list[str]]:
+    """Re-hash an archive, and report every mismatch rather than raising it."""
+    try:
+        contents = archive_module.verify_archive(directory)
+    except archive_module.ArchiveError as exc:
+        return archive_module.ArchiveContents(manifest={}, problems=[str(exc)]), [
+            str(exc)
+        ]
+    return contents, list(contents.problems)
+
+
+def _stage_files(contents: archive_module.ArchiveContents) -> dict[str, bytes]:
+    """The verifier inputs an archive carries, under their controlled names."""
+    files: dict[str, bytes] = {}
+    for name in ("base.ttl", "candidate.ttl", "schema.ttl", "shapes.ttl"):
+        data = contents.members.get(name)
+        if data is None:
+            raise ConfigurationError(
+                f"the archive carries no {name}; it cannot be replayed offline"
+            )
+        files[name] = data
+    return files
+
+
+def replay_checks(
+    contents: archive_module.ArchiveContents,
+    settings: OntologySettings,
+    *,
+    provenance: VerifierProvenance | None = None,
+) -> list[dict[str, Any]]:
+    """Re-run the semantic checks the review ran, from archived documents."""
+    try:
+        files = _stage_files(contents)
+    except ConfigurationError as exc:
+        return [
+            {"check": "inputs", "status": UNSUPPORTED, "reason": str(exc)},
+        ]
+    provenance = provenance or VerifierProvenance(
+        input_snapshot_ids=tuple(
+            str(item)
+            for item in (
+                contents.active_snapshot_id,
+                contents.snapshot_id,
+            )
+            if item
+        ),
+        input_export_digests=dict(contents.manifest.get("export_digests") or {}),
+        shapes_version=(contents.manifest.get("snapshot") or {}).get("shapes_version"),
+        mapping_version=(contents.manifest.get("snapshot") or {}).get(
+            "mapping_version"
+        ),
+    )
+    checks: list[dict[str, Any]] = []
+
+    def run(
+        name: str,
+        commands: Sequence[VerifierCommand | Mapping[str, Any]],
+        verdict: Any,
+        command: str,
+    ) -> dict[str, Any]:
+        try:
+            batch = run_batch(
+                commands,
+                settings,
+                input_files=files,
+                provenance=provenance,
+            )
+        except ConfigurationError as exc:
+            return {"check": name, "status": UNSUPPORTED, "reason": str(exc)}
+        try:
+            if batch.exit_code != 0:
+                return {
+                    "check": name,
+                    "status": FAILED,
+                    "reason": (batch.stderr or "").strip()[:500]
+                    or "the verifier exited non-zero",
+                }
+            result = _record(batch, command)
+            status, reason = (
+                verdict(result)
+                if result
+                else (
+                    FAILED,
+                    f"the {command} command produced no record",
+                )
+            )
+            entry: dict[str, Any] = {"check": name, "status": status}
+            if reason:
+                entry["reason"] = reason
+            return entry
+        finally:
+            try:
+                batch.close()
+            except OSError:
+                pass
+
+    checks.append(
+        run(
+            "plan",
+            [
+                {"command": "load", "args": ["base.ttl"]},
+                {"command": "plan", "args": ["candidate.ttl"]},
+            ],
+            _plan_verdict,
+            "plan",
+        )
+    )
+    checks.append(
+        run(
+            "shacl",
+            [
+                {"command": "load", "args": ["candidate.ttl"]},
+                {"command": "shacl", "args": ["shapes.ttl"]},
+            ],
+            _shacl_verdict,
+            "shacl",
+        )
+    )
+    for name, source in (
+        ("base_reasoning", "base.ttl"),
+        ("candidate_reasoning", "candidate.ttl"),
+    ):
+        checks.append(
+            run(
+                name,
+                [
+                    {"command": "load", "args": [source]},
+                    {"command": "reason", "args": ["--profile", PROFILE]},
+                ],
+                _reasoning_verdict,
+                "reason",
+            )
+        )
+    return checks
+
+
+def find_checker(settings: OntologySettings | None = None) -> Path | None:
+    """The configured ``oo-cert`` checker, or ``None`` when it is not available."""
+    import os
+
+    raw = os.getenv("OPEN_NOTEBOOK_ONTOLOGY_CERT_CHECKER_PATH", "").strip()
+    if not raw and settings is not None:
+        raw = str(getattr(settings, "cert_checker_path", "") or "").strip()
+    if not raw:
+        return None
+    path = Path(raw).expanduser()
+    if not path.is_file():
+        return None
+    return path
+
+
+@dataclass(frozen=True)
+class CheckerVerdict:
+    status: str
+    reason: str | None = None
+    output: dict[str, Any] | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "reason": self.reason,
+            "output": self.output,
+        }
+
+
+def _run_checker(checker: Path, asserted: Path, derivations: Path) -> CheckerVerdict:
+    try:
+        completed = subprocess.run(
+            [str(checker), str(asserted), str(derivations)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return CheckerVerdict(UNSUPPORTED, f"the checker could not be run: {exc}")
+    output: dict[str, Any] | None = None
+    try:
+        parsed = json.loads(completed.stdout or "{}")
+        output = parsed if isinstance(parsed, dict) else None
+    except ValueError:
+        output = None
+    if completed.returncode == 0 and (output or {}).get("ok") is not False:
+        return CheckerVerdict(PASSED, None, output)
+    reason = (completed.stderr or "").strip()[:500] or (
+        "the checker rejected the certificate"
+    )
+    return CheckerVerdict(FAILED, reason, output)
+
+
+def verify_certificate(
+    contents: archive_module.ArchiveContents,
+    checker: Path | None,
+    *,
+    tamper_probe: bool = True,
+) -> dict[str, Any]:
+    """Verify the archived certificate, and prove a modified one is rejected.
+
+    ``tamper_probe`` makes the replay do what the acceptance criteria ask: after
+    the archived certificate verifies, a synthetically modified copy of its
+    derivations must be rejected. Without a checker both the positive and the
+    tampered result are reported ``unsupported``, never ``passed``.
+    """
+    certificate = contents.certificate
+    status = str(certificate.get("status") or "absent")
+    if status != "emitted":
+        return {
+            "status": UNSUPPORTED,
+            "reason": (
+                certificate.get("reason")
+                or "the archived run emitted no derivation certificate"
+            ),
+            "positive": None,
+            "tampered": None,
+        }
+    asserted = contents.members.get("cert/asserted.tsv")
+    derivations = contents.members.get("cert/derivations.tsv")
+    if asserted is None or derivations is None:
+        return {
+            "status": UNSUPPORTED,
+            "reason": "the archived certificate is incomplete",
+            "positive": None,
+            "tampered": None,
+        }
+    if checker is None:
+        return {
+            "status": UNSUPPORTED,
+            "reason": (
+                "no oo-cert checker is configured or available for this platform; "
+                "the certificate is retained but unresolved"
+            ),
+            "positive": None,
+            "tampered": None,
+        }
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="oo-cert-") as scratch:
+        root = Path(scratch)
+        asserted_path = root / "asserted.tsv"
+        asserted_path.write_bytes(asserted)
+        derivations_path = root / "derivations.tsv"
+        derivations_path.write_bytes(derivations)
+        positive = _run_checker(checker, asserted_path, derivations_path)
+        result: dict[str, Any] = {
+            "status": positive.status,
+            "reason": positive.reason,
+            "positive": positive.as_dict(),
+            "tampered": None,
+            "checker": {
+                "path": str(checker),
+                "sha256": sha256_file(checker),
+                "platform": host_platform(),
+            },
+        }
+        if not tamper_probe or positive.status != PASSED:
+            return result
+        tampered = root / "tampered.tsv"
+        tampered.write_bytes(_mutate(derivations))
+        probe = _run_checker(checker, asserted_path, tampered)
+        result["tampered"] = probe.as_dict()
+        if probe.status != FAILED:
+            result["status"] = FAILED
+            result["reason"] = (
+                "a synthetically modified certificate was not rejected, so the "
+                "checker does not establish soundness for this bundle"
+            )
+        return result
+
+
+def _mutate(derivations: bytes) -> bytes:
+    """Alter one IRI a derivation mentions, so the conclusion changes.
+
+    The probe has to change something the certificate *asserts*: a change to
+    whitespace or to a trailing byte is one a checker may reasonably ignore,
+    and a checker that ignored it would still be sound. Replacing the last
+    character inside an IRI turns a conclusion about one term into a conclusion
+    about a different term, which no sound checker may accept.
+
+    A reader must never be able to mistake "changed nothing" for "rejected
+    tampering", so the mutation always changes at least one byte.
+    """
+    text = derivations.decode("utf-8", errors="replace")
+    start = text.find("<")
+    if start != -1:
+        end = text.find(">", start + 1)
+        if end > start + 1:
+            iri = text[start + 1 : end]
+            mutated = ("Enemy" if "Enemy" not in iri else "Friend") + iri[-4:]
+            changed = text[: start + 1] + mutated + text[end:]
+            if changed != text:
+                return changed.encode("utf-8")
+    lines = text.split("\n")
+    for index, line in enumerate(lines):
+        if line.strip():
+            lines[index] = line + "Enemy"
+            return "\n".join(lines).encode("utf-8")
+    return (text + "\nEnemy\n").encode("utf-8")
+
+
+def sha256_file(path: Path) -> str:
+    """The SHA-256 of a file, chunked so a large executable is not read twice."""
+    import hashlib
+
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def replay(
+    directory: Path,
+    settings: OntologySettings | None = None,
+    *,
+    checker: Path | None = None,
+    run_checks: bool = True,
+    tamper_probe: bool = True,
+) -> ReplayReport:
+    """Replay one archived bundle end to end and report each step's outcome."""
+    report = ReplayReport(archive_dir=str(directory))
+    contents, problems = check_archive(directory)
+    report.problems.extend(problems)
+    if not contents.manifest:
+        return report
+    report.archive_sha256 = contents.manifest.get("archive_sha256")
+    report.snapshot = dict(contents.manifest.get("snapshot") or {})
+    report.archive = {
+        "members": [
+            {"group": entry.get("group"), "name": entry.get("name")}
+            for entry in contents.manifest.get("members") or []
+        ],
+        "tool": contents.manifest.get("tool"),
+        "scope_statement": contents.manifest.get("scope_statement"),
+    }
+    if problems:
+        return report
+    if run_checks:
+        try:
+            report.checks = replay_checks(contents, settings or OntologySettings())
+        except ConfigurationError as exc:
+            report.checks = [
+                {"check": "inputs", "status": UNSUPPORTED, "reason": str(exc)}
+            ]
+    report.certificate = verify_certificate(
+        contents, checker or find_checker(settings), tamper_probe=tamper_probe
+    )
+    return report
+
+
+def preflight_matches(contents: archive_module.ArchiveContents) -> dict[str, Any]:
+    """Compare the installed verifier with the build the archive was made with."""
+    tool = contents.manifest.get("tool") or {}
+    recorded = tool.get("verifier") or {}
+    try:
+        preflight = preflight_verifier()
+    except ConfigurationError as exc:
+        return {
+            "status": UNSUPPORTED,
+            "reason": str(exc),
+            "archived": dict(recorded),
+        }
+    matches = preflight.version == recorded.get(
+        "version"
+    ) and preflight.sha256 == recorded.get("sha256")
+    return {
+        "status": PASSED if matches else FAILED,
+        "reason": None
+        if matches
+        else (
+            "the installed verifier is not the build the archive was made with "
+            f"(archive {recorded.get('version')}/{recorded.get('sha256')}, "
+            f"installed {preflight.version}/{preflight.sha256})"
+        ),
+        "installed": {"version": preflight.version, "sha256": preflight.sha256},
+        "archived": dict(recorded),
+        "profile": tool.get("profile"),
+        "profile_matches": tool.get("profile") == PROFILE,
+    }

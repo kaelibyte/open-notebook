@@ -1,0 +1,195 @@
+"""Tests for the recovery drills.
+
+What has to hold before a full rollout: a backup of everything together
+verifies after a copy, and names what is missing; the encryption key is
+recorded apart from the backup and never copied into it; turning the feature
+off is a configuration change, not a migration; a snapshot rollback publishes
+rather than deletes; and the destructive migration drill refuses a live target.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from open_notebook.ontology import recovery
+
+
+def _layout(root: Path, *, with_database: bool = True) -> dict[str, Path]:
+    paths = {
+        "import_root": root / "import-root",
+        "data_volume": root / "data",
+        "verifier_assets": root / "verifier",
+        "database": root / "database",
+        "configuration": root / "config",
+    }
+    for name in ("import_root", "data_volume", "verifier_assets", "configuration"):
+        paths[name].mkdir(parents=True, exist_ok=True)
+    (paths["import_root"] / "coolant-hose.pdf").write_text("%PDF-1.4 hose")
+    (paths["import_root"] / "manifest.json").write_text('{"items": []}')
+    (paths["data_volume"] / "uploads").mkdir()
+    (paths["data_volume"] / "uploads" / "upload.txt").write_text("upload")
+    (paths["data_volume"] / "sqlite-db").mkdir()
+    (paths["data_volume"] / "sqlite-db" / "checkpoints.sqlite").write_text("db")
+    (paths["verifier_assets"] / "open-ontologies").write_text("binary")
+    (paths["verifier_assets"] / "verifier.lock").write_text("{}")
+    (paths["configuration"] / ".env").write_text("OPEN_NOTEBOOK_PASSWORD=x\n")
+    if with_database:
+        paths["database"].mkdir(parents=True, exist_ok=True)
+        (paths["database"] / "export.jsonl").write_text('{"id": "notebook:1"}\n')
+    return paths
+
+
+def _components(
+    paths: dict[str, Path], key: Path | None = None
+) -> list[recovery.Component]:
+    components = recovery.build_components(
+        import_root=paths["import_root"],
+        data_volume=paths["data_volume"],
+        configuration=[paths["configuration"] / ".env"],
+        verifier_assets=paths["verifier_assets"],
+        encryption_key_path=key,
+    )
+    database = next(
+        component for component in components if component.name == "database"
+    )
+    database.path = paths["database"]
+    return components
+
+
+def test_a_complete_backup_covers_every_component(tmp_path: Path) -> None:
+    paths = _layout(tmp_path)
+    result = recovery.write_backup(tmp_path / "backup", _components(paths))
+    assert result.problems == []
+    names = {entry["name"] for entry in result.manifest["components"]}
+    for component in recovery.REQUIRED_COMPONENTS:
+        assert component in names
+    status = recovery.backup_status(tmp_path / "backup")
+    assert status["ok"] is True
+    assert status["member_count"] == 8
+
+
+def test_a_copied_backup_verifies(tmp_path: Path) -> None:
+    paths = _layout(tmp_path)
+    recovery.write_backup(tmp_path / "backup", _components(paths))
+    import shutil
+
+    shutil.copytree(tmp_path / "backup", tmp_path / "restored")
+    assert recovery.verify_backup(tmp_path / "restored") == []
+
+
+def test_a_damaged_member_is_named_once(tmp_path: Path) -> None:
+    paths = _layout(tmp_path)
+    recovery.write_backup(tmp_path / "backup", _components(paths))
+    target = tmp_path / "backup" / "import_root" / "coolant-hose.pdf"
+    target.write_text("%PDF-1.4 tampered")
+    problems = recovery.verify_backup(tmp_path / "backup")
+    assert len(problems) == 1
+    assert "import_root/coolant-hose.pdf" in problems[0]
+
+
+def test_a_missing_member_is_detected(tmp_path: Path) -> None:
+    paths = _layout(tmp_path)
+    recovery.write_backup(tmp_path / "backup", _components(paths))
+    (tmp_path / "backup" / "verifier_assets" / "open-ontologies").unlink()
+    problems = recovery.verify_backup(tmp_path / "backup")
+    assert any("missing" in problem for problem in problems)
+
+
+def test_the_encryption_key_is_recorded_but_never_copied(tmp_path: Path) -> None:
+    paths = _layout(tmp_path)
+    key = tmp_path / "secrets" / "encryption_key"
+    key.parent.mkdir()
+    key.write_text("the-encryption-key")
+    result = recovery.write_backup(tmp_path / "backup", _components(paths, key))
+    assert result.problems == []
+    entries = {entry["name"]: entry for entry in result.manifest["components"]}
+    assert entries["encryption_key"]["kind"] == recovery.KIND_REFERENCE
+    assert entries["encryption_key"]["present"] is True
+    assert "sha256" in entries["encryption_key"]
+    # The key's bytes are nowhere under the backup directory.
+    for path in (tmp_path / "backup").rglob("*"):
+        if path.is_file():
+            assert b"the-encryption-key" not in path.read_bytes()
+    assert recovery.verify_backup(tmp_path / "backup") == []
+
+
+def test_a_changed_key_is_reported(tmp_path: Path) -> None:
+    paths = _layout(tmp_path)
+    key = tmp_path / "encryption_key"
+    key.write_text("first")
+    recovery.write_backup(tmp_path / "backup", _components(paths, key))
+    key.write_text("rotated")
+    problems = recovery.verify_backup(tmp_path / "backup")
+    assert any("reference changed" in problem for problem in problems)
+
+
+def test_a_missing_database_dump_is_a_problem(tmp_path: Path) -> None:
+    paths = _layout(tmp_path, with_database=False)
+    result = recovery.write_backup(tmp_path / "backup", _components(paths))
+    assert any("database" in problem for problem in result.problems)
+    assert not result.ok
+
+
+def test_a_second_backup_never_overwrites_one(tmp_path: Path) -> None:
+    paths = _layout(tmp_path)
+    recovery.write_backup(tmp_path / "backup", _components(paths))
+    with pytest.raises(recovery.RecoveryError):
+        recovery.write_backup(tmp_path / "backup", _components(paths))
+
+
+def test_the_manifest_is_tamper_evident(tmp_path: Path) -> None:
+    paths = _layout(tmp_path)
+    recovery.write_backup(tmp_path / "backup", _components(paths))
+    manifest_path = tmp_path / "backup" / "backup.json"
+    import json
+
+    manifest = json.loads(manifest_path.read_text())
+    manifest["member_count"] = 99
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True))
+    with pytest.raises(recovery.RecoveryError, match="modified"):
+        recovery.read_backup(tmp_path / "backup")
+
+
+def test_feature_disable_drops_nothing() -> None:
+    plan = recovery.feature_disable_plan()
+    assert plan["drops_data"] is False
+    assert plan["migration"] is None
+    assert plan["reversible"] is True
+    assert any(
+        "OPEN_NOTEBOOK_ONTOLOGY_ENABLED=0" in step["action"] for step in plan["steps"]
+    )
+
+
+def test_a_rollback_publishes_an_earlier_snapshot() -> None:
+    plan = recovery.snapshot_rollback_plan(
+        corpus_id="ontology_corpus:1",
+        current_active="snapshot:new",
+        target="snapshot:old",
+    )
+    assert plan["destructive"] is False
+    assert plan["target"] == "snapshot:old"
+    assert any("publish" in step["action"].lower() for step in plan["steps"])
+    assert any("never deletes" in plan["note"] for step in [plan])
+
+
+def test_a_migration_drill_refuses_the_live_database() -> None:
+    ok, reason = recovery.disposable_target(
+        settings_url="ws://127.0.0.1:8000/rpc", live_url="ws://127.0.0.1:8000/rpc"
+    )
+    assert ok is False
+    assert reason is not None and "live" in reason
+
+
+def test_a_migration_drill_accepts_a_disposable_copy() -> None:
+    ok, reason = recovery.disposable_target(
+        settings_url="ws://127.0.0.1:18001/rpc", live_url="ws://127.0.0.1:8000/rpc"
+    )
+    assert ok is True
+    assert reason is None
+
+
+def test_a_migration_drill_needs_a_target() -> None:
+    ok, _reason = recovery.disposable_target(settings_url=None, live_url=None)
+    assert ok is False
