@@ -520,6 +520,7 @@ def test_a_capped_view_keeps_the_node_it_was_focused_on():
     kept, _, truncation = _cap(nodes, edges, 1, focus="focus")
 
     assert list(kept) == ["focus"]
+    assert truncation is not None
     assert truncation["dropped_nodes"] == 1
 
 
