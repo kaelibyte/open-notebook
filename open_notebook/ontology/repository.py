@@ -177,6 +177,7 @@ _LINK_ARRAYS = frozenset({"notebook_ids", "source_scope"})
 #: Link-shaped fields that hold a plain id string rather than a record link.
 _TEXT_LINKS = frozenset({name for name in KEY_FIELDS.values()} | {"key"})
 
+
 #: Fields the staging code owns: an extraction's ``source_scope`` alone decides
 #: which sources it may be read through, so a payload can never set it.
 _RESERVED_FIELDS = frozenset({"id", "source_scope", "created", "updated"})
@@ -589,6 +590,11 @@ async def _read_one(table: str, identifier: str) -> dict[str, Any] | None:
 
 #: Fields that read back the whole row for tables whose records are small.
 _ALL_FIELDS: dict[str, str] = {
+    # A snapshot's item listing is read whole: the tables it names and the
+    # snapshot each item belongs to are all a count needs.
+    "ontology_snapshot_item": (
+        "snapshot, table_name, item_key, key, record_key, corpus"
+    ),
     # A matrix row is small enough to read whole, and the listing needs its
     # fields in one read.
     "ontology_applicability_matrix": (
@@ -676,16 +682,24 @@ async def resolve_scope(
     scope = parse_scope(notebook_ids)
     archive = await get_corpus(parsed_corpus)
 
-    found = await _execute(
-        "SELECT VALUE id FROM notebook WHERE id INSIDE $scope;",
-        {"scope": [_bind_id(item) for item in scope]},
-    )
-    found_ids = (
-        found if isinstance(found, list) else ([found] if found is not None else [])
-    )
-    found_set = {_as_id(item) for item in found_ids}
+    # ``INSIDE`` reads a list of typed ids the wrong way round on this build
+    # and matches nothing, so each requested notebook is looked up by its own
+    # id: a scope naming a notebook that does not exist is a 404 as before.
+    found_ids: set[str] = set()
     for notebook_id in scope:
-        if notebook_id not in found_set:
+        table, identifier = _split_id(notebook_id)
+        if table != "notebook":
+            raise NotFoundError(f"notebook with id {notebook_id} not found")
+        found = await _execute(
+            "SELECT VALUE id FROM type::thing($table, $ident);",
+            {"table": table, "ident": identifier},
+        )
+        if isinstance(found, list):
+            found_ids.update(_as_id(item) for item in found if item is not None)
+        elif found is not None:
+            found_ids.add(_as_id(found))
+    for notebook_id in scope:
+        if notebook_id not in found_ids:
             raise NotFoundError(f"notebook with id {notebook_id} not found")
 
     bindings: list[dict[str, Any]] = []
@@ -734,6 +748,10 @@ async def resolve_scope(
             if reachable and set(binding["notebooks"]) & reachable
         ]
     sources = sorted({binding["source"] for binding in bindings})
+    # A binding states which sources the corpus holds; those are the scope,
+    # so every reachable source is in it (and so is a source that a binding
+    # reaches without an asset of its own).
+    sources = sorted(set(sources) | {binding["source"] for binding in bindings})
     assets = sorted({binding["asset"] for binding in bindings})
     return ScopeResolution(
         corpus_id=parsed_corpus,
@@ -995,6 +1013,7 @@ async def read_snapshot_items(
     result: dict[str, list[dict[str, Any]]] = {}
     allowed_sources = set(scope.sources)
     allowed_assets = set(scope.assets)
+    cache: dict[str, str | None] = {}
     for table, keys in sorted(grouped.items()):
         if table not in KEY_FIELDS:
             continue
@@ -1003,11 +1022,17 @@ async def read_snapshot_items(
             row = await _read_one(*_split_id(key))
             if row is None:
                 continue
-            source = row.get("source")
             asset = row.get("asset")
-            if source is not None and _as_id(source) not in allowed_sources:
-                continue
             if asset is not None and _as_id(asset) not in allowed_assets:
+                continue
+            # Every row is read through the links it has, not only the ones
+            # that carry a ``source`` column: an evidence row reaches its
+            # source through a passage, a revision through its assertion, and
+            # the claims of a source outside the scope must not be read.
+            source = await _row_source(table, row, cache)
+            if source is None:
+                source = _as_id(row.get("source")) or None
+            if source is not None and source not in allowed_sources:
                 continue
             rows.append(row)
         result[table] = rows
@@ -1175,13 +1200,26 @@ async def read_snapshot_items_unscoped(
 
 
 async def snapshot_item_counts(snapshot_id: str) -> dict[str, int]:
-    """How many records of each table one snapshot lists."""
+    """How many records of each table one snapshot lists.
+
+    Each item is read whole by its own id: a single statement projecting
+    several fields hands back one row on this SurrealDB v2 build, which would
+    make every snapshot look empty and every publish look like it lost items.
+    """
+    listed = await repo_query("SELECT id FROM ontology_snapshot_item WHERE true;")
+    rows = await _read_records(
+        "ontology_snapshot_item",
+        [
+            _as_id(row["id"])
+            for row in (listed if isinstance(listed, list) else [listed])
+            if isinstance(row, dict) and row.get("id") is not None
+        ],
+    )
     counts: dict[str, int] = {}
-    for item_id in await _read_ids("ontology_snapshot_item"):
-        item = await _read_one("ontology_snapshot_item", _ident(item_id))
-        if item is None or _as_id(item.get("snapshot")) != _as_id(snapshot_id):
+    for row in rows:
+        if _as_id(row.get("snapshot")) != _as_id(snapshot_id):
             continue
-        table = str(item.get("table_name"))
+        table = str(row.get("table_name"))
         counts[table] = counts.get(table, 0) + 1
     return counts
 
@@ -1287,7 +1325,12 @@ def _write_statement(table: str, record: Mapping[str, Any], index: int) -> str:
         if (
             link is not None
             and name not in _TEXT_LINKS
-            and (name not in links or links[name] == link[0])
+            # This table's own link map decides: a field it declares is
+            # written as that record (``review`` and ``previous_snapshot``
+            # belong only to the publication row), and any other field — a
+            # name-keyed one such as ``snapshot_key`` — holds an id as text.
+            and name in links
+            and links[name] == link[0]
         ):
             assignments.append(
                 f"{_field_name(name)}: {_link_literal(link[0], link[1])}"
@@ -2064,19 +2107,68 @@ APPEND_ONLY_TABLES = frozenset(
 #: so a list is stored as its canonical JSON text and read back here.
 #: A review bundle's ``document`` is text: it holds the whole verifier report,
 #: which a SCHEMAFULL ``object`` field cannot hold, so it is never decoded here.
+#: Decision fields that some tables declare as JSON text.
 _JSON_TEXT_FIELDS = frozenset(
     {"evidence", "binding", "findings", "digests", "details", "session"}
 )
 
+#: Decision fields that some tables declare as an object instead. A binding
+#: and a publication's digests are stored structured, so a caller that hands
+#: them over as JSON text gets the object its schema expects.
+_OBJECT_FIELDS = frozenset({"binding", "digests"})
 
-def _decision_record(table: str, record: Mapping[str, Any]) -> dict[str, Any]:
-    """A decision row in the shape its SCHEMAFULL fields accept."""
+#: Decision fields that some tables declare as text and others as an object.
+_MIXED_TEXT_FIELDS = frozenset({"evidence", "details", "session"})
+
+
+def _decision_record(
+    table: str, record: Mapping[str, Any], *, structured: bool = False
+) -> dict[str, Any]:
+    """A decision row in the shape its SCHEMAFULL fields accept.
+
+    Two spellings of the same column exist across the decision tables: some
+    keep a nested payload as JSON text and some keep it as an object. The
+    caller says which shape its table wants, and a value handed over in the
+    other one is converted rather than rejected by the schema.
+    """
     encoded = dict(record)
     for name in _JSON_TEXT_FIELDS & set(encoded):
         value = encoded[name]
-        if value is not None and not isinstance(value, str):
+        if value is None:
+            continue
+        if structured and name in _OBJECT_FIELDS:
+            if isinstance(value, str):
+                try:
+                    encoded[name] = json.loads(value)
+                except ValueError:
+                    raise InvalidInputError(f"{name} is not valid JSON") from None
+            continue
+        if not structured and name in _OBJECT_FIELDS:
+            continue
+        # ``findings`` is a list of messages, kept as JSON text in every
+        # decision table.
+        if structured and name in _MIXED_TEXT_FIELDS:
+            # These tables keep the payload as an object, so a value that
+            # arrived as JSON text is handed over parsed.
+            if isinstance(value, str):
+                try:
+                    encoded[name] = json.loads(value)
+                except ValueError:
+                    continue
+            continue
+        if not isinstance(value, str):
             encoded[name] = canonical_json(value)
     return encoded
+
+
+#: Which decision tables keep their nested payloads as objects.
+_STRUCTURED_DECISION_TABLES = frozenset(
+    {
+        "ontology_snapshot_review",
+        "ontology_snapshot_publication",
+        "ontology_snapshot_supersession",
+    }
+)
 
 
 def decode_decision(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -2105,7 +2197,11 @@ async def append_decision(table: str, record: Mapping[str, Any], key: str) -> No
     existing = await _read_one(table, _ident(validated))
     if existing is not None:
         return
-    prepared = _decision_record(table, {**record, "key": validated})
+    prepared = _decision_record(
+        table,
+        {**record, "key": validated},
+        structured=table in _STRUCTURED_DECISION_TABLES,
+    )
     statement = _write_statement(table, prepared, 0)
     # A concurrent reviewer can make this insert lose a read/write conflict;
     # the transaction helper reports that as a retriable failure, so the

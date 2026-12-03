@@ -519,9 +519,12 @@ def _parse_arguments(name: str, args: list[str]) -> list[str]:
             raise ConfigurationError("Verifier stats takes no arguments")
         return []
     if name in _SINGLE_PATH_COMMANDS and name not in {"save", "plan"}:
-        if len(args) != 1:
-            raise ConfigurationError(f"Verifier {name} requires one path")
-        return [_relative_path(args[0])]
+        # A load may name more than one document: a schema is loaded together
+        # with the data it describes (``candidate.ttl`` with ``schema.ttl``),
+        # and the semantic review's own batches already ask for that.
+        if not args:
+            raise ConfigurationError(f"Verifier {name} requires a path")
+        return [_relative_path(value) for value in args]
     if name == "drift":
         if len(args) != 2:
             raise ConfigurationError("Verifier drift requires two paths")

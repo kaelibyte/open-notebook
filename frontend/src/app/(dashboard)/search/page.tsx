@@ -14,7 +14,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { Search, ChevronDown, AlertCircle, Settings, Save, MessageCircleQuestion, ClipboardList } from 'lucide-react'
+import { Search, ChevronDown, AlertCircle, Settings, Save, MessageCircleQuestion, ClipboardList, Orbit } from 'lucide-react'
 import { toast } from 'sonner'
 import { useSearch } from '@/lib/hooks/use-search'
 import { useAsk } from '@/lib/hooks/use-ask'
@@ -27,8 +27,14 @@ import { SaveToNotebooksDialog } from '@/components/search/SaveToNotebooksDialog
 import { NotebookScopeSelector } from '@/components/search/NotebookScopeSelector'
 import { RequirementsWorkspace } from '@/components/ontology/RequirementsWorkspace'
 import { ReviewQueue } from '@/components/ontology/ReviewQueue'
+import {
+  graphAvailable,
+  modeFromParam,
+  OntologyGraphWorkbench,
+  type GraphViewParams,
+} from '@/components/ontology/graph/OntologyGraphWorkbench'
 
-type SearchTab = 'ask' | 'search' | 'requirements'
+type SearchTab = 'ask' | 'search' | 'requirements' | 'graph'
 
 /**
  * The tab a URL names. Requirements mode is opt-in per visit: without the
@@ -38,7 +44,19 @@ type SearchTab = 'ask' | 'search' | 'requirements'
 export function tabFromSearchParams(params: { get(name: string): string | null } | null): SearchTab {
   const rawMode = params?.get('mode')
   if (rawMode === 'requirements') return 'requirements'
+  if (rawMode === 'graph') return 'graph'
   return rawMode === 'search' ? 'search' : 'ask'
+}
+
+/** The graph view a URL states: its mode, focus, depth and lens. */
+export function graphParamsFromSearchParams(params: { get(name: string): string | null } | null): GraphViewParams {
+  const rawDepth = params?.get('depth')
+  return {
+    mode: modeFromParam(params?.get('graph') ?? null),
+    focus: params?.get('focus') ?? null,
+    depth: rawDepth === '2' ? 2 : 1,
+    query: params?.get('lens') ?? '',
+  }
 }
 
 /**
@@ -69,13 +87,21 @@ export default function SearchPage() {
   // Ontology mode (#24) is an explicit opt-in on the page: the corpus it reads
   // is stated, never inferred from the notebooks, and the feature is on only
   // when the deployment registered the routes.
-  const [requirementsEnabled, setRequirementsEnabled] = useState(rawMode === 'requirements')
+  // A URL that opens the Requirements or Graph view is already a statement
+  // that ontology mode is wanted; without this the graph view would open with
+  // its tab hidden and nothing rendered.
+  const [requirementsEnabled, setRequirementsEnabled] = useState(
+    rawMode === 'requirements' || rawMode === 'graph',
+  )
   const [corpusId, setCorpusId] = useState(searchParams?.get('corpus') ?? '')
   const [reviewSnapshot, setReviewSnapshot] = useState(searchParams?.get('snapshot') ?? '')
   const [matrixId, setMatrixId] = useState<string | null>(searchParams?.get('matrix'))
 
   // Tab state (controlled)
   const [activeTab, setActiveTab] = useState<SearchTab>(() => tabFromSearchParams(searchParams))
+  // The graph view's own controls, kept in state so a reader can move between
+  // the tab and the other tabs without losing what they were looking at.
+  const [graphParams, setGraphParams] = useState<GraphViewParams>(() => graphParamsFromSearchParams(searchParams))
 
   // Search state
   const [searchQuery, setSearchQuery] = useState(urlMode === 'search' ? urlQuery : '')
@@ -120,6 +146,10 @@ export default function SearchPage() {
   }
 
   const hasEmbeddingModel = !!modelDefaults?.default_embedding_model
+  // The graph tab exists only with the ontology mode on and a corpus named:
+  // the corpus is what an ontology read is scoped to, and an unnamed one is
+  // a refusal from the API rather than an empty picture.
+  const showGraphTab = graphAvailable(requirementsEnabled, corpusId)
   const canAsk = askAvailability(hasEmbeddingModel, requirementsEnabled, corpusId)
 
   // Ask runs on the tools model; like the backend, fall back to the chat model when none is set
@@ -259,7 +289,7 @@ export default function SearchPage() {
         )}
 
         <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as SearchTab)} className="w-full space-y-6">
-          <TabsList aria-label={t('common.accessibility.searchKB')} className={`grid w-full max-w-md gap-1 rounded-full border border-line bg-surface-recessed p-1 ${requirementsEnabled ? 'grid-cols-3 max-w-2xl' : 'grid-cols-2'}`}>
+          <TabsList aria-label={t('common.accessibility.searchKB')} className={`grid w-full gap-1 rounded-full border border-line bg-surface-recessed p-1 ${showGraphTab ? 'max-w-3xl grid-cols-4' : requirementsEnabled ? 'max-w-2xl grid-cols-3' : 'max-w-md grid-cols-2'}`}>
             <TabsTrigger value="ask" className="rounded-full border-0 data-[state=active]:bg-surface data-[state=active]:shadow-soft">
               <MessageCircleQuestion className="h-4 w-4" />
               {t('searchPage.askBeta')}
@@ -272,6 +302,12 @@ export default function SearchPage() {
               <TabsTrigger value="requirements" className="rounded-full border-0 data-[state=active]:bg-surface data-[state=active]:shadow-soft">
                 <ClipboardList className="h-4 w-4" />
                 {t('requirements.tab')}
+              </TabsTrigger>
+            )}
+            {showGraphTab && (
+              <TabsTrigger value="graph" className="rounded-full border-0 data-[state=active]:bg-surface data-[state=active]:shadow-soft">
+                <Orbit className="h-4 w-4" />
+                {t('graph.tab')}
               </TabsTrigger>
             )}
           </TabsList>
@@ -635,6 +671,18 @@ export default function SearchPage() {
                 notebookIds={scopeNotebookIds}
                 snapshotId={reviewSnapshot.trim() || null}
                 onDecided={() => setReviewSnapshot(reviewSnapshot.trim())}
+              />
+            </TabsContent>
+          )}
+
+          {showGraphTab && (
+            <TabsContent value="graph" className="mt-6">
+              <OntologyGraphWorkbench
+                corpusId={corpusId.trim()}
+                notebookIds={scopeNotebookIds}
+                snapshotId={reviewSnapshot.trim() || null}
+                params={graphParams}
+                onParamsChange={setGraphParams}
               />
             </TabsContent>
           )}

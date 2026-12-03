@@ -14,6 +14,7 @@ from open_notebook.exceptions import (
     OpenNotebookError,
 )
 from open_notebook.ontology import applicability as applicability_module
+from open_notebook.ontology import graph as graph_module
 from open_notebook.ontology import importer
 from open_notebook.ontology import manifest as manifest_module
 from open_notebook.ontology import matrix as matrix_module
@@ -468,6 +469,73 @@ async def get_ontology_evidence_access(
     """Whether a published revision's evidence is still reachable."""
     return await review_module.published_evidence_access(
         corpus, snapshot, revision_id, _scope_list(notebook_ids, required=True)
+    )
+
+
+@router.get("/ontology/graph")
+async def get_ontology_graph(
+    corpus: str,
+    notebook_ids: str | None = None,
+    snapshot_id: str | None = None,
+    mode: str = "all",
+    focus: str | None = None,
+    depth: int = 1,
+    limit: int = graph_module.GRAPH_MAX_NODES,
+    query: str | None = None,
+) -> dict:
+    """One scope's asserted graph, with the provenance of every node and edge.
+
+    Every read is scoped by the corpus and the caller's notebooks and pinned
+    to the active published snapshot, exactly as every other ontology read is:
+    a notebook the caller does not reach contributes nothing, an unscopeable
+    corpus is refused rather than drawn empty, and no node or edge carries
+    source text, only locators and digests.
+    """
+    notebooks = _scope_list(notebook_ids, required=True)
+    try:
+        return await graph_module.graph(
+            corpus,
+            notebooks,
+            snapshot_id=snapshot_id,
+            mode=mode,
+            focus=focus,
+            depth=depth,
+            limit=limit,
+            query=query,
+        )
+    except OpenNotebookError:
+        raise
+    except Exception as error:
+        logger.error(f"Ontology graph read failed: {error}")
+        raise HTTPException(
+            status_code=500, detail="The ontology graph could not be read"
+        ) from error
+
+
+@router.post("/ontology/graph/applicability")
+async def get_ontology_graph_applicability(body: dict[str, Any]) -> dict:
+    """One recorded matrix's rows keyed by assertion, for the graph's overlay.
+
+    The matrix is read, never re-evaluated, so the graph paints what was
+    decided and when. A matrix whose snapshot is no longer active is flagged
+    ``stale`` instead of being quietly dropped.
+    """
+    return await graph_module.applicability_view(
+        _require_text(body, "corpus"),
+        _require_notebooks(body),
+        _require_text(body, "matrix_id"),
+    )
+
+
+@router.get("/ontology/graph/lineage")
+async def get_ontology_graph_lineage(
+    corpus: str,
+    notebook_ids: str | None = None,
+    snapshot_id: str | None = None,
+) -> dict:
+    """A snapshot's publication chain, with a diff per consecutive snapshot."""
+    return await graph_module.lineage(
+        corpus, _scope_list(notebook_ids, required=True), snapshot_id
     )
 
 

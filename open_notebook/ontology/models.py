@@ -39,8 +39,9 @@ STAGED_TABLES: tuple[str, ...] = (
     "ontology_gap",
 )
 
-#: Every table an ontology link may point at (ontology records and the two
-#: existing tables evidence and bindings reference).
+#: Every table an ontology link may point at: the ontology records, the two
+#: existing tables evidence and bindings reference, and the decision rows a
+#: publication or a supersession points back at.
 ALL_TABLES: frozenset[str] = frozenset(
     {
         "source",
@@ -49,6 +50,12 @@ ALL_TABLES: frozenset[str] = frozenset(
         "ontology_corpus",
         "ontology_snapshot",
         "ontology_snapshot_item",
+        "ontology_snapshot_review",
+        "ontology_snapshot_publication",
+        "ontology_snapshot_supersession",
+        "ontology_verification_bundle",
+        "ontology_gap_status",
+        "ontology_applicability_matrix",
     }
     | set(STAGED_TABLES)
 )
