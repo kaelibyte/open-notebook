@@ -86,6 +86,17 @@ async def ontology_readiness() -> dict:
     return readiness.as_response()
 
 
+@router.get("/ontology/corpora")
+async def list_ontology_corpora(limit: int = 100) -> dict:
+    """The corpora this deployment holds, so a reader can pick one to read.
+
+    Listing is a read of corpus keys and labels, not of any evidence: it needs
+    no notebook scope, and a corpus whose snapshot is not published still
+    appears (its own state says why it cannot be read yet).
+    """
+    return {"corpora": await repository_module.list_corpora(limit=limit)}
+
+
 @router.get("/ontology/operator")
 async def ontology_operator(identity: OperatorDep) -> dict:
     from open_notebook.ontology.verifier import get_verifier_status

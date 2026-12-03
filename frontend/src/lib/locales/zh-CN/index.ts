@@ -1039,7 +1039,7 @@ export const zhCN = {
   requirements: {
     tab: "要求",
     enable: "要求模式（本体）",
-    noCorpus: "请指明要读取的本体语料库。要求工作区一次只读取一个语料库。",
+    noCorpus: "请在上方选择语料库。工作区一次读取一个语料库。",
     title: "零件要求",
     desc: "填写图纸、图纸版本和零件的应用场景。已发布的本体给出适用的、已评审的要求，说明适用原因，以及每条要求由什么验证。",
     mandatoryScope: "请至少选择一个笔记本。工作区不会默认读取全部笔记本。",
@@ -1060,12 +1060,15 @@ export const zhCN = {
     scope: {
       title: "本体范围",
       corpus: "语料库",
-      corpusPlaceholder: "ontology_corpus:…",
       snapshot: "快照（可选）",
       snapshotPlaceholder: "当前已发布的快照",
       hint: "留空时读取该语料库当前已发布的快照。",
       mandatory: "必须指明语料库：所选笔记本本身无法指明是哪一个。",
       notebooksHint: "工作区读取在此选择的笔记本。至少需要一个：它从不默认读取全部笔记本。",
+      corporaLoading: "正在读取语料库…",
+      corporaFailed: "无法读取语料库：{{detail}}",
+      corporaEmpty: "此部署尚未设置任何语料库。管理员需要先创建语料库并导入其文档，之后才能读取需求。",
+      corpusChoose: "选择语料库",
     },
     outcomes: {
       Applies: "适用",

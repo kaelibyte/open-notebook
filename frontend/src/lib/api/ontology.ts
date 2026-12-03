@@ -7,6 +7,7 @@ import {
   EvidenceView,
   GapList,
   MatrixList,
+  OntologyCorpus,
   OntologyScope,
   ReviewDecision,
   ReviewGap,
@@ -142,6 +143,32 @@ export const ontologyApi = {
         },
       })
       return response.data
+    } catch (error) {
+      throw toOntologyError(error)
+    }
+  },
+
+  /**
+   * The corpora this deployment holds, so a reader can pick one by name.
+   * Listing is a read of corpus keys and labels, not evidence: it needs no
+   * notebook scope.
+   */
+  corpora: async (limit = 100): Promise<OntologyCorpus[]> => {
+    try {
+      const response = await apiClient.get<{
+        corpora: Array<{
+          corpus_id: string
+          label: string | null
+          status: string
+          baseline_kind: string
+        }>
+      }>('/ontology/corpora', { params: { limit } })
+      return (response.data.corpora ?? []).map((item) => ({
+        corpusId: item.corpus_id,
+        label: item.label,
+        status: item.status,
+        baselineKind: item.baseline_kind,
+      }))
     } catch (error) {
       throw toOntologyError(error)
     }

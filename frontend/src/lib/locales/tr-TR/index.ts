@@ -1039,7 +1039,7 @@ export const trTR = {
   requirements: {
     tab: "Gereksinimler",
     enable: "Gereksinim modu (ontoloji)",
-    noCorpus: "Okunacak ontoloji külliyatını belirtin. Gereksinim alanı her seferinde tek bir külliyat okur.",
+    noCorpus: "Yukarıdan korpusu seçin. Çalışma alanı aynı anda tek bir korpus okur.",
     title: "Bir parça için gereksinimler",
     desc: "Teknik resmi, revizyonunu ve parçanın uygulamasını belirtin. Yayımlanmış ontoloji, geçerli olan incelenmiş gereksinimleri, nedenlerini ve her birini neyin doğruladığını yanıtlar.",
     mandatoryScope: "En az bir not defteri seçin. Alan, varsayılan olarak hiçbir zaman tüm not defterlerini okumaz.",
@@ -1060,12 +1060,15 @@ export const trTR = {
     scope: {
       title: "Ontoloji kapsamı",
       corpus: "Külliyat",
-      corpusPlaceholder: "ontology_corpus:…",
       snapshot: "Anlık görüntü (isteğe bağlı)",
       snapshotPlaceholder: "Etkin yayımlanmış anlık görüntü",
       hint: "Boş bir anlık görüntü, külliyatın etkin yayımlanmış anlık görüntüsünü okur.",
       mandatory: "Külliyat zorunludur: seçilen not defterleri tek başına bir külliyat adlandıramaz.",
       notebooksHint: "Çalışma alanı burada seçilen defterleri okur. En az biri gerekir: varsayılan olarak hiçbir zaman tüm defterleri okumaz.",
+      corporaLoading: "Korpuslar okunuyor…",
+      corporaFailed: "Korpuslar okunamadı: {{detail}}",
+      corporaEmpty: "Bu kurulumda henüz hiç korpus kurulmadı. Gereksinimler okunabilmeden önce bir yönetici korpus oluşturup belgelerini içe aktarır.",
+      corpusChoose: "Bir korpus seçin",
     },
     outcomes: {
       Applies: "Geçerli",

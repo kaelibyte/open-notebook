@@ -1040,7 +1040,7 @@ export const esES = {
   requirements: {
     tab: "Requisitos",
     enable: "Modo de requisitos (ontología)",
-    noCorpus: "Indica el corpus de la ontología que se va a leer. El espacio de requisitos lee un corpus cada vez.",
+    noCorpus: "Elija el corpus arriba. El espacio de trabajo lee un corpus a la vez.",
     title: "Requisitos de una pieza",
     desc: "Indica el plano, su revisión y la aplicación de la pieza. La ontología publicada responde con los requisitos revisados que se aplican, por qué y qué verifica cada uno.",
     mandatoryScope: "Selecciona al menos un cuaderno. El espacio de trabajo nunca lee todos los cuadernos por defecto.",
@@ -1061,12 +1061,15 @@ export const esES = {
     scope: {
       title: "Ámbito de la ontología",
       corpus: "Corpus",
-      corpusPlaceholder: "ontology_corpus:…",
       snapshot: "Instantánea (opcional)",
       snapshotPlaceholder: "La instantánea publicada activa",
       hint: "Una instantánea vacía lee la instantánea publicada activa del corpus.",
       mandatory: "El corpus es obligatorio: los cuadernos seleccionados no pueden nombrar uno por sí solos.",
       notebooksHint: "El espacio de trabajo lee los cuadernos seleccionados aquí. Se requiere al menos uno: nunca lee todos los cuadernos de forma predeterminada.",
+      corporaLoading: "Leyendo los corpus…",
+      corporaFailed: "No se pudieron leer los corpus: {{detail}}",
+      corporaEmpty: "Todavía no hay ningún corpus configurado en esta instalación. Un administrador debe crear uno e importar sus documentos antes de poder leer requisitos.",
+      corpusChoose: "Elegir un corpus",
     },
     outcomes: {
       Applies: "Se aplica",

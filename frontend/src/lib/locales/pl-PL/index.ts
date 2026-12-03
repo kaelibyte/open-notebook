@@ -1039,7 +1039,7 @@ export const plPL = {
   requirements: {
     tab: "Wymagania",
     enable: "Tryb wymagań (ontologia)",
-    noCorpus: "Podaj korpus ontologii do odczytu. Obszar wymagań czyta jeden korpus naraz.",
+    noCorpus: "Wybierz korpus powyżej. Obszar roboczy czyta jeden korpus naraz.",
     title: "Wymagania dla części",
     desc: "Podaj rysunek, jego rewizję i zastosowanie części. Opublikowana ontologia odpowiada sprawdzonymi wymaganiami, które obowiązują, dlaczego i co każde z nich weryfikuje.",
     mandatoryScope: "Wybierz co najmniej jeden notatnik. Obszar nigdy nie czyta domyślnie wszystkich notatników.",
@@ -1060,12 +1060,15 @@ export const plPL = {
     scope: {
       title: "Zakres ontologii",
       corpus: "Korpus",
-      corpusPlaceholder: "ontology_corpus:…",
       snapshot: "Zrzut (opcjonalnie)",
       snapshotPlaceholder: "Aktywny opublikowany zrzut",
       hint: "Pusty zrzut oznacza aktywny opublikowany zrzut korpusu.",
       mandatory: "Korpus jest wymagany: wybrane notatniki same go nie wskazują.",
       notebooksHint: "Obszar roboczy czyta zaznaczone tutaj zeszyty. Wymagany jest co najmniej jeden: domyślnie nigdy nie czyta wszystkich zeszytów.",
+      corporaLoading: "Odczytywanie korpusów…",
+      corporaFailed: "Nie udało się odczytać korpusów: {{detail}}",
+      corporaEmpty: "W tej instalacji nie skonfigurowano jeszcze żadnego korpusu. Administrator tworzy go i importuje dokumenty, zanim będzie można czytać wymagania.",
+      corpusChoose: "Wybierz korpus",
     },
     outcomes: {
       Applies: "Obowiązuje",

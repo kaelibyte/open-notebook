@@ -1039,7 +1039,7 @@ export const itIT = {
   requirements: {
     tab: "Requisiti",
     enable: "Modalità requisiti (ontologia)",
-    noCorpus: "Indica il corpus dell'ontologia da leggere. L'area dei requisiti legge un corpus alla volta.",
+    noCorpus: "Scegli il corpus qui sopra. L'area di lavoro legge un corpus alla volta.",
     title: "Requisiti per un componente",
     desc: "Indica il disegno, la sua revisione e l'applicazione del componente. L'ontologia pubblicata risponde con i requisiti rivisti che si applicano, perché e che cosa verifica ciascuno.",
     mandatoryScope: "Seleziona almeno un quaderno. L'area non legge mai tutti i quaderni per impostazione predefinita.",
@@ -1060,12 +1060,15 @@ export const itIT = {
     scope: {
       title: "Ambito dell'ontologia",
       corpus: "Corpus",
-      corpusPlaceholder: "ontology_corpus:…",
       snapshot: "Istantanea (facoltativa)",
       snapshotPlaceholder: "L'istantanea pubblicata attiva",
       hint: "Un'istantanea vuota legge l'istantanea pubblicata attiva del corpus.",
       mandatory: "Il corpus è obbligatorio: i quaderni selezionati non possono indicarne uno da soli.",
       notebooksHint: "L'area di lavoro legge i quaderni selezionati qui. Ne serve almeno uno: non legge mai tutti i quaderni per impostazione predefinita.",
+      corporaLoading: "Lettura dei corpus…",
+      corporaFailed: "Impossibile leggere i corpus: {{detail}}",
+      corporaEmpty: "Su questa installazione non è ancora configurato alcun corpus. Un amministratore deve crearne uno e importarne i documenti prima di poter leggere i requisiti.",
+      corpusChoose: "Scegli un corpus",
     },
     outcomes: {
       Applies: "Si applica",

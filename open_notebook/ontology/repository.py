@@ -888,6 +888,38 @@ async def _rows_in_scope(
     return filtered
 
 
+async def list_corpora(limit: int = 100) -> list[dict[str, Any]]:
+    """Every corpus this deployment holds, by its typed key.
+
+    A reader names a corpus to read; the keys are what they type, so the picker
+    over them is built from this list rather than from a remembered string.
+    The label is whatever the corpus was created with, and a corpus without one
+    is shown by its key.
+    """
+    if not 1 <= limit <= 500:
+        raise InvalidInputError("'limit' must be between 1 and 500")
+    ids = (await _read_ids("ontology_corpus"))[:limit]
+    corpora: list[dict[str, Any]] = []
+    for record_id in ids:
+        row = await _read_one("ontology_corpus", _ident(record_id))
+        if row is None:
+            continue
+        corpora.append(
+            {
+                "corpus_id": _as_id(row.get("corpus_key") or row.get("key"))
+                or record_id,
+                "label": str(row["label"]) if row.get("label") else None,
+                "status": str(row.get("status") or "active"),
+                "baseline_kind": str(row.get("baseline_kind") or "derived"),
+            }
+        )
+    # One row at a time for the same reason as every other list here: a
+    # multi-row projection collapses on this build. The page is taken before
+    # the reads, so it costs one id query and at most `limit` row reads.
+    corpora.sort(key=lambda item: item["corpus_id"])
+    return corpora
+
+
 async def list_assertions(
     corpus_id: str, notebook_ids: Sequence[str] | None
 ) -> list[dict[str, Any]]:

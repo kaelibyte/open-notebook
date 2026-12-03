@@ -1042,7 +1042,7 @@ export const deDE = {
   requirements: {
     tab: "Anforderungen",
     enable: "Anforderungsmodus (Ontologie)",
-    noCorpus: "Nenne das zu lesende Ontologie-Korpus. Der Anforderungsbereich liest immer genau ein Korpus.",
+    noCorpus: "Wählen Sie oben den Korpus. Der Arbeitsbereich liest jeweils einen Korpus.",
     title: "Anforderungen an ein Teil",
     desc: "Gib die Zeichnung, ihre Revision und die Anwendung des Teils an. Die veröffentlichte Ontologie antwortet mit den geprüften Anforderungen, die gelten, warum sie gelten und wodurch jede davon nachgewiesen wird.",
     mandatoryScope: "Wähle mindestens ein Notizbuch. Der Bereich liest nie standardmäßig alle Notizbücher.",
@@ -1063,12 +1063,15 @@ export const deDE = {
     scope: {
       title: "Ontologie-Bereich",
       corpus: "Korpus",
-      corpusPlaceholder: "ontology_corpus:…",
       snapshot: "Snapshot (optional)",
       snapshotPlaceholder: "Der aktive veröffentlichte Snapshot",
       hint: "Ein leerer Snapshot liest den aktiven veröffentlichten Snapshot des Korpus.",
       mandatory: "Das Korpus ist erforderlich: Die gewählten Notizbücher können allein keines benennen.",
       notebooksHint: "Der Arbeitsbereich liest die hier gewählten Notizbücher. Mindestens eines ist nötig: standardmäßig liest er nie alle Notizbücher.",
+      corporaLoading: "Korpora werden gelesen…",
+      corporaFailed: "Die Korpora konnten nicht gelesen werden: {{detail}}",
+      corporaEmpty: "Auf dieser Installation ist noch kein Korpus eingerichtet. Eine Administration legt einen an und importiert die Dokumente, bevor Anforderungen gelesen werden können.",
+      corpusChoose: "Korpus wählen",
     },
     outcomes: {
       Applies: "Gilt",

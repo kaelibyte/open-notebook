@@ -14,8 +14,18 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
-import { Search, ChevronDown, AlertCircle, Settings, Save, MessageCircleQuestion, ClipboardList, Orbit } from 'lucide-react'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Search, ChevronDown, AlertCircle, Settings, Save, MessageCircleQuestion, ClipboardList, Loader2, Orbit } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import { ontologyApi } from '@/lib/api/ontology'
+import { OntologyCorpus } from '@/lib/types/ontology'
 import { useSearch } from '@/lib/hooks/use-search'
 import { useAsk } from '@/lib/hooks/use-ask'
 import { useModelDefaults, useModels } from '@/lib/hooks/use-models'
@@ -67,6 +77,11 @@ export function graphParamsFromSearchParams(params: { get(name: string): string 
  * still requires an embedding model, and Requirements mode with no corpus
  * cannot ask at all (it would be sent as an ordinary question).
  */
+/** How a corpus is named in the picker: its label, or its key when it has none. */
+export function corpusLabel(corpus: OntologyCorpus): string {
+  return corpus.label ?? corpus.corpusId
+}
+
 export function askAvailability(
   hasEmbeddingModel: boolean,
   requirementsEnabled: boolean,
@@ -706,7 +721,7 @@ export default function SearchPage() {
  * that is not the active one is refused by the API rather than read as a
  * stale view.
  */
-function OntologyScopeControls({
+export function OntologyScopeControls({
   corpusId,
   onCorpusChange,
   snapshot,
@@ -724,6 +739,17 @@ function OntologyScopeControls({
   disabled: boolean
 }) {
   const { t } = useTranslation()
+  // The corpora this deployment holds are what a reader chooses from; the
+  // picker never asks them to remember a key.
+  const corpora = useQuery({
+    queryKey: ['ontology', 'corpora'],
+    queryFn: () => ontologyApi.corpora(),
+    staleTime: 60_000,
+    retry: false,
+  })
+  const listed = corpora.data ?? []
+  const selectedIsListed = listed.some((item) => item.corpusId === corpusId)
+
   return (
     <div className="grid grid-cols-1 gap-3 rounded-md border border-line p-3 sm:grid-cols-2" role="group" aria-label={t('requirements.scope.title')}>
       <div className="space-y-1">
@@ -731,14 +757,46 @@ function OntologyScopeControls({
           {t('requirements.scope.corpus')}
           <span className="ml-1 text-warn-deep" aria-hidden="true">*</span>
         </Label>
-        <Input
-          id="ontology-corpus"
-          value={corpusId}
-          onChange={(event) => onCorpusChange(event.target.value)}
-          placeholder={t('requirements.scope.corpusPlaceholder')}
-          disabled={disabled}
-          autoComplete="off"
-        />
+        {corpora.isLoading ? (
+          <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            {t('requirements.scope.corporaLoading')}
+          </p>
+        ) : corpora.error ? (
+          <p role="alert" className="text-xs text-warn-deep">
+            {t('requirements.scope.corporaFailed', { detail: (corpora.error as Error).message })}
+          </p>
+        ) : listed.length === 0 ? (
+          <p data-testid="corpora-empty" className="rounded-md border border-line bg-surface-recessed p-2 text-xs text-muted-foreground">
+            {t('requirements.scope.corporaEmpty')}
+          </p>
+        ) : (
+          <Select value={corpusId} onValueChange={onCorpusChange} disabled={disabled}>
+            <SelectTrigger id="ontology-corpus" aria-label={t('requirements.scope.corpus')}>
+              <SelectValue placeholder={t('requirements.scope.corpusChoose')} />
+            </SelectTrigger>
+            <SelectContent>
+              {listed.map((corpus) => (
+                <SelectItem key={corpus.corpusId} value={corpus.corpusId}>
+                  {corpusLabel(corpus)}
+                  {/* A labelled corpus also shows its key, so the two never
+                      look alike; an unlabelled one already is its key. */}
+                  {corpus.label && (
+                    <span className="ml-2 font-mono text-xs text-muted-foreground">{corpus.corpusId}</span>
+                  )}
+                </SelectItem>
+              ))}
+              {/* A key from the URL or an earlier session that is not in the
+                  list is still shown and still read: the scope is never
+                  silently changed to something else. */}
+              {corpusId && !selectedIsListed && (
+                <SelectItem value={corpusId}>
+                  <span className="font-mono text-xs">{corpusId}</span>
+                </SelectItem>
+              )}
+            </SelectContent>
+          </Select>
+        )}
       </div>
       <div className="space-y-1">
         <Label htmlFor="ontology-snapshot" className="text-sm">{t('requirements.scope.snapshot')}</Label>

@@ -1039,7 +1039,7 @@ export const enUS = {
   requirements: {
     tab: "Requirements",
     enable: "Requirements mode (ontology)",
-    noCorpus: "Name the ontology corpus to read. The requirements workspace reads one corpus at a time.",
+    noCorpus: "Choose the corpus to read above. The requirements workspace reads one corpus at a time.",
     title: "Requirements for a part",
     desc: "State the drawing, its revision and the part's application. The published ontology answers with the reviewed requirements that govern it, why, and what verifies each one.",
     mandatoryScope: "Select at least one notebook. The workspace never reads every notebook by default.",
@@ -1060,12 +1060,15 @@ export const enUS = {
     scope: {
       title: "Ontology scope",
       corpus: "Corpus",
-      corpusPlaceholder: "ontology_corpus:\u2026",
       snapshot: "Snapshot (optional)",
       snapshotPlaceholder: "The active published snapshot",
       hint: "An empty snapshot reads the corpus' active published one.",
       mandatory: "The corpus is required: the selected notebooks cannot name one on their own.",
       notebooksHint: "The workspace reads the notebooks selected here. At least one is required: it never reads every notebook by default.",
+      corporaLoading: "Reading the corpora…",
+      corporaFailed: "The corpora could not be read: {{detail}}",
+      corporaEmpty: "No corpus is set up on this deployment yet. An administrator creates one and imports its documents before requirements can be read.",
+      corpusChoose: "Choose a corpus",
     },
     outcomes: {
       Applies: "Applies",

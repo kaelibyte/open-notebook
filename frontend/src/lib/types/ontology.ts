@@ -350,6 +350,14 @@ export interface OntologyScope {
   snapshotId?: string | null
 }
 
+/** One corpus the deployment holds, as the picker offers it. */
+export interface OntologyCorpus {
+  corpusId: string
+  label: string | null
+  status: string
+  baselineKind: string
+}
+
 /** What a citation reader names to open one evidence record. */
 export interface EvidenceScopeQuery {
   corpusId: string
