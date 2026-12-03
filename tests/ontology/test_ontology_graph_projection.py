@@ -581,3 +581,46 @@ def test_the_lineage_compares_the_governing_revision():
     assert diff["removed"] == []
     assert len(diff["changed"]) == 1
     assert diff["changed"][0]["revision_after"] == "ontology_assertion_revision:hosev2"
+
+
+def test_a_long_asserted_chain_is_measured_without_recursion():
+    from open_notebook.ontology.graph import _Edge, _hierarchy, _Node
+
+    # A deep chain is a valid hierarchy: it must be measured, not raise.
+    nodes = {
+        f"urn:racn:class/c{index}": _Node(
+            id=f"urn:racn:class/c{index}", kind="class", label=f"c{index}"
+        )
+        for index in range(900)
+    }
+    edges = [
+        _Edge(
+            f"c{index}->c{index - 1}",
+            f"urn:racn:class/c{index}",
+            f"urn:racn:class/c{index - 1}",
+            "subClassOf",
+        )
+        for index in range(1, 900)
+    ]
+
+    shape = _hierarchy(nodes, edges)
+
+    assert shape["max_depth"] == 899
+    assert shape["roots"] == ["urn:racn:class/c0"]
+
+
+def test_an_edition_named_by_its_record_id_is_judged_like_one_named_by_title():
+    from open_notebook.ontology.graph import _editions
+
+    editions = _editions(
+        [
+            _edition("ontology_edition:iso2013", "ISO 1402:2013", "ISO 1402", "2013"),
+            _edition("ontology_edition:iso2019", "ISO 1402:2019", "ISO 1402", "2019"),
+        ]
+    )
+
+    # Both spellings of the same edition reach the same verdict.
+    assert editions.superseded("ISO 1402:2013") is True
+    assert editions.superseded("ontology_edition:iso2013") is True
+    assert editions.superseded("ontology_edition:iso2013") is True
+    assert editions.superseded("ISO 1402:2019") is False

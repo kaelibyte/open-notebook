@@ -394,18 +394,29 @@ class Projection:
         if current is None:
             self.nodes[node.id] = node
             return node
-        # A node named by two statements keeps the strongest provenance: the
-        # drawn statement wins over a mere mention, and an approved reading
-        # over a candidate one.
-        if current.candidate and not node.candidate:
+        # A node named by two statements keeps the strongest provenance. A
+        # node another statement only *mentioned* carries that statement's
+        # review state and an identifier for a label, so the record's own
+        # declaration replaces it; between two declarations the approved one
+        # and then the richer one wins.
+        current_mentioned = not current.detail
+        node_mentioned = not node.detail
+        if current_mentioned and not node_mentioned:
             current.candidate = node.candidate
             current.review_state = node.review_state
-        if node.detail and not current.detail:
             current.detail = node.detail
-        if node.ref and not current.ref:
             current.ref = node.ref
-        if node.label and not current.label:
-            current.label = node.label
+            current.label = node.label or current.label
+        elif node.detail:
+            if node.review_state == "approved":
+                current.candidate = node.candidate
+                current.review_state = node.review_state
+            if node.detail and not current.detail:
+                current.detail = node.detail
+            if node.ref and not current.ref:
+                current.ref = node.ref
+            if node.label and not current.label:
+                current.label = node.label
         current.superseded = current.superseded or node.superseded
         current.editions = tuple(sorted(set(current.editions) | set(node.editions)))
         return current
@@ -558,7 +569,10 @@ class _Editions:
             if not candidate:
                 continue
             if candidate in self.by_id:
-                return self.by_id[candidate]
+                # The index holds the stored row; a caller reads the fields
+                # ``names`` and ``latest`` hold, so the row is normalised the
+                # same way whichever name found it.
+                return _edition_entry(self.by_id[candidate])
             found = self.names.get(candidate.casefold())
             if found is not None:
                 return found
@@ -1142,22 +1156,33 @@ def _hierarchy(nodes: Mapping[str, _Node], edges: Sequence[_Edge]) -> dict[str, 
         item for item in classes if item not in parents and item not in children
     )
 
-    memo: dict[str, int] = {}
+    depths: dict[str, int] = {}
 
-    def depth(start: str, seen: frozenset[str] = frozenset()) -> int:
-        # A class' depth is computed once. Without the memo, repeated multiple
-        # inheritance recomputes every shared descendant once per path from a
-        # root, which is exponential long before the node limit is reached.
-        if start in seen:
-            return 0
-        if start in memo:
-            return memo[start]
-        below = children.get(start, set())
-        value = (
-            0 if not below else 1 + max(depth(child, seen | {start}) for child in below)
-        )
-        memo[start] = value
-        return value
+    def depth(start: str) -> int:
+        # Levels are walked once, deepest first, without recursion: a long
+        # asserted chain must not reach Python's recursion limit, and repeated
+        # multiple inheritance must not recompute a shared descendant.
+        if start in depths:
+            return depths[start]
+        order: list[str] = []
+        visited = {start}
+        stack = [(start, False)]
+        while stack:
+            node, expanded = stack.pop()
+            if expanded:
+                order.append(node)
+                continue
+            stack.append((node, True))
+            for child in sorted(children.get(node, set())):
+                if child not in visited and child not in depths:
+                    visited.add(child)
+                    stack.append((child, False))
+        for node in order:
+            below = [
+                depths[child] for child in children.get(node, set()) if child in depths
+            ]
+            depths[node] = 0 if not below else 1 + max(below)
+        return depths.get(start, 0)
 
     return {
         "roots": roots,
