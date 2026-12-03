@@ -5,9 +5,13 @@ parsing a collection is minutes of CPU, and the API must answer while it runs.
 The worker trusts only the job id it is given and reads everything else (the
 assigned operator, the manifest location digest, the corpus and its notebook
 scope) from that record or from server-side configuration.
-"""
 
-from __future__ import annotations
+No ``from __future__ import annotations`` here: with it, the classes below are
+typed as strings, and the input LangChain builds from the command signature
+cannot resolve ``OntologyImportInput`` once the module finishes importing. The
+API then refuses every submission with a Pydantic "not fully defined" error
+and the import can never be queued.
+"""
 
 import time
 from typing import Any, Optional
