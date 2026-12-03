@@ -1039,7 +1039,7 @@ export const zhTW = {
   requirements: {
     tab: "要求",
     enable: "要求模式（本體）",
-    noCorpus: "請指明要讀取的語料庫。要求工作區一次只讀取一個語料庫。",
+    noCorpus: "請在上方選擇語料庫。工作區一次讀取一個語料庫。",
     title: "零件要求",
     desc: "填寫圖紙、圖紙版本和零件的應用情境。已發佈的本體會給出適用的、已評審的要求，說明適用原因，以及每項要求由什麼驗證。",
     mandatoryScope: "請至少選擇一個筆記本。工作區不會預設讀取全部筆記本。",
@@ -1060,12 +1060,16 @@ export const zhTW = {
     scope: {
       title: "本體範圍",
       corpus: "語料庫",
-      corpusPlaceholder: "ontology_corpus:…",
       snapshot: "快照（選填）",
       snapshotPlaceholder: "目前已發佈的快照",
       hint: "留空時讀取該語料庫目前已發佈的快照。",
       mandatory: "必須指明語料庫：所選筆記本本身無法指明是哪一個。",
       notebooksHint: "工作區讀取在此選擇的筆記本。至少需要一個：它從不預設讀取全部筆記本。",
+      corporaLoading: "正在讀取語料庫…",
+      corporaFailed: "無法讀取語料庫：{{detail}}",
+      corpusCurrent: "目前讀取：",
+      corporaEmpty: "此部署尚未設定任何語料庫。管理員需要先建立語料庫並匯入其文件，之後才能讀取需求。",
+      corpusChoose: "選擇語料庫",
     },
     outcomes: {
       Applies: "適用",

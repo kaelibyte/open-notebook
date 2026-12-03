@@ -888,6 +888,51 @@ async def _rows_in_scope(
     return filtered
 
 
+async def list_corpora(limit: int = 100, offset: int = 0) -> dict[str, Any]:
+    """One page of the corpora this deployment holds, by their typed keys.
+
+    A reader names a corpus to read; the keys are what they choose from, so the
+    picker over them is built from this list rather than from a remembered
+    string. The label is whatever the corpus was created with, and a corpus
+    without one is shown by its key.
+
+    The page is taken after sorting every key, so a caller that walks the pages
+    sees each corpus once and can tell when the last one has been reached. A
+    deployment with more corpora than fit in one page is read page by page;
+    nothing is silently dropped.
+    """
+    if not 1 <= limit <= 500:
+        raise InvalidInputError("'limit' must be between 1 and 500")
+    if offset < 0:
+        raise InvalidInputError("'offset' must not be negative")
+    every = sorted(await _read_ids("ontology_corpus"))
+    page = every[offset : offset + limit]
+    corpora: list[dict[str, Any]] = []
+    for record_id in page:
+        row = await _read_one("ontology_corpus", _ident(record_id))
+        if row is None:
+            continue
+        corpora.append(
+            {
+                "corpus_id": _as_id(row.get("corpus_key") or row.get("key"))
+                or record_id,
+                "label": str(row["label"]) if row.get("label") else None,
+                "status": str(row.get("status") or "active"),
+                "baseline_kind": str(row.get("baseline_kind") or "derived"),
+            }
+        )
+    # One row at a time for the same reason as every other list here: a
+    # multi-row projection collapses on this build. The page is taken before
+    # the reads, so it costs one id query and at most `limit` row reads.
+    corpora.sort(key=lambda item: item["corpus_id"])
+    return {
+        "corpora": corpora,
+        "total": len(every),
+        "has_more": offset + limit < len(every),
+        "next_offset": offset + limit if offset + limit < len(every) else None,
+    }
+
+
 async def list_assertions(
     corpus_id: str, notebook_ids: Sequence[str] | None
 ) -> list[dict[str, Any]]:

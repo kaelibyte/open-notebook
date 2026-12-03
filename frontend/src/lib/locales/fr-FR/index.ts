@@ -1039,7 +1039,7 @@ export const frFR = {
   requirements: {
     tab: "Exigences",
     enable: "Mode exigences (ontologie)",
-    noCorpus: "Indiquez le corpus de l'ontologie à lire. L'espace des exigences lit un seul corpus à la fois.",
+    noCorpus: "Choisissez le corpus ci-dessus. L'espace de travail lit un corpus à la fois.",
     title: "Exigences pour une pièce",
     desc: "Indiquez le plan, sa révision et l'application de la pièce. L'ontologie publiée répond avec les exigences révisées qui s'appliquent, pourquoi, et ce qui vérifie chacune.",
     mandatoryScope: "Sélectionnez au moins un carnet. L'espace de travail ne lit jamais tous les carnets par défaut.",
@@ -1060,12 +1060,16 @@ export const frFR = {
     scope: {
       title: "Portée de l'ontologie",
       corpus: "Corpus",
-      corpusPlaceholder: "ontology_corpus:…",
       snapshot: "Instantané (facultatif)",
       snapshotPlaceholder: "L'instantané publié actif",
       hint: "Un instantané vide lit l'instantané publié actif du corpus.",
       mandatory: "Le corpus est obligatoire : les carnets sélectionnés ne peuvent pas en désigner un à eux seuls.",
       notebooksHint: "L'espace de travail lit les carnets sélectionnés ici. Au moins un est requis : il ne lit jamais tous les carnets par défaut.",
+      corporaLoading: "Lecture des corpus…",
+      corporaFailed: "Les corpus n'ont pas pu être lus : {{detail}}",
+      corpusCurrent: "Lecture actuelle :",
+      corporaEmpty: "Aucun corpus n'est encore configuré sur cette installation. Un administrateur doit en créer un et importer ses documents avant de pouvoir lire des exigences.",
+      corpusChoose: "Choisir un corpus",
     },
     outcomes: {
       Applies: "S'applique",

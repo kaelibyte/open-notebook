@@ -721,3 +721,37 @@ def test_the_matrix_listing_names_its_corpus_and_scope(monkeypatch):
         "snapshot_id": None,
         "limit": 5,
     }
+
+
+def test_corpora_are_listed_for_a_picker(monkeypatch):
+    client, _ = _build_app(monkeypatch)
+    corpora = {
+        "corpora": [
+            {
+                "corpus_id": "ontology_corpus:coolant-hose",
+                "label": "Coolant hose",
+                "status": "active",
+                "baseline_kind": "derived",
+            },
+            {
+                "corpus_id": "ontology_corpus:unlabelled",
+                "label": None,
+                "status": "active",
+                "baseline_kind": "explicit_empty",
+            },
+        ],
+        "total": 2,
+        "has_more": False,
+        "next_offset": None,
+    }
+    with patch(
+        "api.routers.ontology.repository_module.list_corpora",
+        new=AsyncMock(return_value=corpora),
+    ):
+        response = client.get(
+            "/api/ontology/corpora",
+            headers={"Authorization": f"Bearer {APP_PASSWORD}"},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == corpora

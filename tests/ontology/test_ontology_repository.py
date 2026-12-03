@@ -498,3 +498,55 @@ def test_a_verifier_load_may_name_more_than_one_document() -> None:
     assert normalized[0]["args"] == ["candidate.ttl", "schema.ttl"]
     with pytest.raises(Exception):
         verifier._normalize_commands([{"command": "load", "args": []}])
+
+
+def test_corpora_are_listed_by_the_key_a_reader_types() -> None:
+    """The picker is built from the deployment's own corpus keys."""
+    _seed()
+    dbsupport.run(repo.create_corpus(None, corpus_key="ontology_corpus:second"))
+
+    listed = dbsupport.run(repo.list_corpora())
+    corpora = listed["corpora"]
+
+    keys = [item["corpus_id"] for item in corpora]
+    assert CORPUS in keys
+    assert "ontology_corpus:second" in keys
+    labelled = next(item for item in corpora if item["corpus_id"] == CORPUS)
+    assert labelled["label"] == "Coolant hose"
+    unlabelled = next(
+        item for item in corpora if item["corpus_id"] == "ontology_corpus:second"
+    )
+    assert unlabelled["label"] is None
+
+
+def test_the_corpus_list_takes_a_page() -> None:
+    _seed()
+
+    with pytest.raises(InvalidInputError):
+        dbsupport.run(repo.list_corpora(limit=0))
+    with pytest.raises(InvalidInputError):
+        dbsupport.run(repo.list_corpora(offset=-1))
+
+
+def test_every_corpus_is_reachable_through_the_pages() -> None:
+    """A deployment with more corpora than one page still offers all of them."""
+    _seed()
+    for index in range(4):
+        dbsupport.run(
+            repo.create_corpus(None, corpus_key=f"ontology_corpus:page{index}")
+        )
+
+    seen: list[str] = []
+    offset = 0
+    while True:
+        page = dbsupport.run(repo.list_corpora(limit=2, offset=offset))
+        seen.extend(item["corpus_id"] for item in page["corpora"])
+        if not page["has_more"]:
+            assert page["next_offset"] is None
+            break
+        offset = page["next_offset"]
+
+    assert len(seen) == len(set(seen))
+    assert "ontology_corpus:page0" in seen
+    assert "ontology_corpus:page3" in seen
+    assert CORPUS in seen

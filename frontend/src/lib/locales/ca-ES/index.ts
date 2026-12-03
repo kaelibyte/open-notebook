@@ -1039,7 +1039,7 @@ export const caES = {
   requirements: {
     tab: "Requisits",
     enable: "Mode de requisits (ontologia)",
-    noCorpus: "Indica el corpus de l'ontologia que cal llegir. L'espai de requisits llegeix un corpus alhora.",
+    noCorpus: "Trieu el corpus a dalt. L'espai de treball llegeix un corpus alhora.",
     title: "Requisits per a una peça",
     desc: "Indica el plànol, la seva revisió i l'aplicació de la peça. L'ontologia publicada respon amb els requisits revisats que s'apliquen, per què i què verifica cadascun.",
     mandatoryScope: "Selecciona almenys un quadern. L'espai de treball no llegeix mai tots els quaderns per defecte.",
@@ -1060,12 +1060,16 @@ export const caES = {
     scope: {
       title: "Àmbit de l'ontologia",
       corpus: "Corpus",
-      corpusPlaceholder: "ontology_corpus:…",
       snapshot: "Instantània (opcional)",
       snapshotPlaceholder: "La instantània publicada activa",
       hint: "Una instantània buida llegeix la instantània publicada activa del corpus.",
       mandatory: "El corpus és obligatori: els quaderns seleccionats no en poden indicar cap per si sols.",
       notebooksHint: "L'espai de treball llegeix els quaderns seleccionats aquí. Cal almenys un: no llegeix mai tots els quaderns per defecte.",
+      corporaLoading: "S'estan llegint els corpus…",
+      corporaFailed: "No s'han pogut llegir els corpus: {{detail}}",
+      corpusCurrent: "S'està llegint:",
+      corporaEmpty: "Encara no hi ha cap corpus configurat en aquesta instal·lació. Un administrador n'ha de crear un i importar-ne els documents abans de poder llegir requisits.",
+      corpusChoose: "Tria un corpus",
     },
     outcomes: {
       Applies: "S'aplica",
