@@ -565,7 +565,15 @@ class _Editions:
         text = str(value or "").strip()
         if not text:
             return None
-        for candidate in (text, text.rsplit("/", 1)[-1], text.rsplit(":", 1)[-1]):
+        # ``references.record_iri`` exports a catalogue record under
+        # ``urn:racn:<table>/<key>``, so the key after the last separator —
+        # and the ``<table>:<key>`` spelling of it — both name the record.
+        last = text.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+        candidates = [text, text.rsplit("/", 1)[-1], text.rsplit(":", 1)[-1]]
+        if last:
+            for table in ("ontology_edition", "ontology_spec_family"):
+                candidates.append(f"{table}:{last}")
+        for candidate in candidates:
             if not candidate:
                 continue
             if candidate in self.by_id:
@@ -1005,6 +1013,11 @@ def _draw_statement(
     )
 
 
+def _is_document(identifier: str) -> bool:
+    """Whether an identifier names a document rather than a clause."""
+    return identifier.startswith(("ontology_edition:", "ontology_spec_family:"))
+
+
 def _draw_references(
     result: Projection,
     references: Iterable[Mapping[str, Any]],
@@ -1060,12 +1073,17 @@ def _draw_references(
                     else "approved"
                 ),
             )
-        if result.nodes[source].kind == "requirement" or (
-            rel == "supersession" and result.nodes[target_id].kind != "specification"
-        ):
+        if _is_document(source) and _is_document(target_id):
+            # Document to document: the row states which document depends on
+            # which, and that is the relation the vocabulary has.
+            pass
+        elif rel == "supersession" and not _is_document(target_id):
+            # A supersession is said between editions, never about a clause.
+            rel = "asExtracted"
+        else:
             # A requirement's mention of another statement is the
-            # requirement's own wording, and a supersession is said between
-            # documents: neither is a typed relation the vocabulary states.
+            # requirement's own wording, not a typed relation between
+            # documents.
             rel = "asExtracted"
         locator = _locator(reference.get("locator"))
         edge_id = _edge_id(rel, source, target_id)

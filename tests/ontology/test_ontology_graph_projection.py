@@ -669,3 +669,57 @@ def test_an_asserted_cycle_does_not_stop_the_hierarchy():
 
     # Two statements can assert a cycle; measuring it must still return.
     assert shape["max_depth"] == 0
+
+
+def test_an_exported_edition_iri_resolves_to_the_held_record():
+    from open_notebook.ontology.graph import _editions
+
+    editions = _editions(
+        [_edition("ontology_edition:iso2013", "ISO 1402:2013", "ISO 1402", "2013")]
+    )
+
+    # The IRI ``references.record_iri`` exports must name the held edition.
+    found = editions.find("urn:racn:ontology_edition/iso2013")
+
+    assert found is not None
+    assert found["edition_key"] == "ontology_edition:iso2013"
+    assert found["designation"] == "ISO 1402:2013"
+
+
+def test_a_reference_from_a_document_keeps_the_relation_it_states():
+    from open_notebook.ontology.graph import (
+        Projection,
+        _draw_references,
+        _editions,
+        _Node,
+    )
+
+    editions = _editions(
+        [
+            _edition("ontology_edition:ces", "CES 22058:2023", "CES 22058", "2023"),
+            _edition("ontology_edition:iso", "ISO 1402:2019", "ISO 1402", "2019"),
+        ]
+    )
+    result = Projection()
+    for identifier in ("ontology_edition:ces", "ontology_edition:iso"):
+        result.add_node(_Node(id=identifier, kind="specification", label=identifier))
+
+    _draw_references(
+        result,
+        [
+            {
+                "from_assertion": "ontology_edition:ces",
+                "target_iri": "urn:racn:ontology_edition/iso",
+                "relation": "normative",
+                "resolution": "resolved",
+            }
+        ],
+        {"ontology_edition:ces", "ontology_edition:iso"},
+        editions,
+    )
+
+    # A document naming another document keeps its typed relation; the target's
+    # exported IRI resolves to the record the graph already holds.
+    assert [(edge.source, edge.target, edge.rel) for edge in result.edges] == [
+        ("ontology_edition:ces", "ontology_edition:iso", "referencesSpecification")
+    ]
