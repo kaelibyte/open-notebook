@@ -8,6 +8,14 @@ vi.mock('@/lib/api/ontology', () => ({
   ontologyApi: { corpora: vi.fn(), everyCorpus: vi.fn() },
 }))
 
+// The picker reads through the registered hook, which owns the query key.
+vi.mock('@/lib/hooks/use-ontology-corpora', async () => {
+  const actual = await vi.importActual<typeof import('@/lib/hooks/use-ontology-corpora')>(
+    '@/lib/hooks/use-ontology-corpora',
+  )
+  return { ...actual }
+})
+
 vi.mock('@/components/search/NotebookScopeSelector', () => ({
   NotebookScopeSelector: () => <div data-testid="notebook-scope" />,
 }))

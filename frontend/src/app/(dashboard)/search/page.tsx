@@ -22,14 +22,13 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Search, ChevronDown, AlertCircle, Settings, Save, MessageCircleQuestion, ClipboardList, Loader2, Orbit } from 'lucide-react'
-import { useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { ontologyApi } from '@/lib/api/ontology'
 import { OntologyCorpus } from '@/lib/types/ontology'
 import { useSearch } from '@/lib/hooks/use-search'
 import { useAsk } from '@/lib/hooks/use-ask'
 import { useModelDefaults, useModels } from '@/lib/hooks/use-models'
 import { useModalManager } from '@/lib/hooks/use-modal-manager'
+import { useOntologyCorpora } from '@/lib/hooks/use-ontology-corpora'
 import { LoadingSpinner } from '@/components/common/LoadingSpinner'
 import { StreamingResponse } from '@/components/search/StreamingResponse'
 import { AdvancedModelsDialog } from '@/components/search/AdvancedModelsDialog'
@@ -740,14 +739,8 @@ export function OntologyScopeControls({
 }) {
   const { t } = useTranslation()
   // The corpora this deployment holds are what a reader chooses from; the
-  // picker never asks them to remember a key. Every page is read, so a
-  // deployment with more corpora than one page still offers all of them.
-  const corpora = useQuery({
-    queryKey: ['ontology', 'corpora'],
-    queryFn: () => ontologyApi.everyCorpus(),
-    staleTime: 60_000,
-    retry: false,
-  })
+  // picker never asks them to remember a key.
+  const corpora = useOntologyCorpora()
   const listed = corpora.data ?? []
   const selectedIsListed = listed.some((item) => item.corpusId === corpusId)
 
