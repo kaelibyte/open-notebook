@@ -1067,6 +1067,7 @@ export const zhTW = {
       notebooksHint: "工作區讀取在此選擇的筆記本。至少需要一個：它從不預設讀取全部筆記本。",
       corporaLoading: "正在讀取語料庫…",
       corporaFailed: "無法讀取語料庫：{{detail}}",
+      corpusCurrent: "目前讀取：",
       corporaEmpty: "此部署尚未設定任何語料庫。管理員需要先建立語料庫並匯入其文件，之後才能讀取需求。",
       corpusChoose: "選擇語料庫",
     },

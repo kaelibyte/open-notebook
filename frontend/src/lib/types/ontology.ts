@@ -358,6 +358,14 @@ export interface OntologyCorpus {
   baselineKind: string
 }
 
+/** One page of the corpora a deployment holds. */
+export interface OntologyCorpusPage {
+  corpora: OntologyCorpus[]
+  total: number
+  hasMore: boolean
+  nextOffset: number | null
+}
+
 /** What a citation reader names to open one evidence record. */
 export interface EvidenceScopeQuery {
   corpusId: string

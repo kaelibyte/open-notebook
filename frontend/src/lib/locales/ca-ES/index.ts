@@ -1067,6 +1067,7 @@ export const caES = {
       notebooksHint: "L'espai de treball llegeix els quaderns seleccionats aquí. Cal almenys un: no llegeix mai tots els quaderns per defecte.",
       corporaLoading: "S'estan llegint els corpus…",
       corporaFailed: "No s'han pogut llegir els corpus: {{detail}}",
+      corpusCurrent: "S'està llegint:",
       corporaEmpty: "Encara no hi ha cap corpus configurat en aquesta instal·lació. Un administrador n'ha de crear un i importar-ne els documents abans de poder llegir requisits.",
       corpusChoose: "Tria un corpus",
     },

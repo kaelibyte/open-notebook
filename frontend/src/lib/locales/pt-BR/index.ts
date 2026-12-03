@@ -1067,6 +1067,7 @@ export const ptBR = {
       notebooksHint: "O espaço de trabalho lê os cadernos selecionados aqui. É necessário pelo menos um: nunca lê todos os cadernos por predefinição.",
       corporaLoading: "A ler os corpus…",
       corporaFailed: "Não foi possível ler os corpus: {{detail}}",
+      corpusCurrent: "A ler atualmente:",
       corporaEmpty: "Ainda não há nenhum corpus configurado nesta instalação. Um administrador tem de criar um e importar os seus documentos antes de os requisitos poderem ser lidos.",
       corpusChoose: "Escolher um corpus",
     },

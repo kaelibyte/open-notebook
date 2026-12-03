@@ -1067,6 +1067,7 @@ export const jaJP = {
       notebooksHint: "ワークスペースはここで選択したノートブックを読みます。少なくとも1つ必要です。既定ではすべてのノートブックを読むことはありません。",
       corporaLoading: "コーパスを読み込み中…",
       corporaFailed: "コーパスを読み込めませんでした: {{detail}}",
+      corpusCurrent: "現在読み取り中:",
       corporaEmpty: "この配備にはまだコーパスがありません。要件を読む前に、管理者がコーパスを作成して文書を取り込む必要があります。",
       corpusChoose: "コーパスを選択",
     },

@@ -1067,6 +1067,7 @@ export const enUS = {
       notebooksHint: "The workspace reads the notebooks selected here. At least one is required: it never reads every notebook by default.",
       corporaLoading: "Reading the corpora…",
       corporaFailed: "The corpora could not be read: {{detail}}",
+      corpusCurrent: "Currently reading:",
       corporaEmpty: "No corpus is set up on this deployment yet. An administrator creates one and imports its documents before requirements can be read.",
       corpusChoose: "Choose a corpus",
     },

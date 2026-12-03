@@ -1070,6 +1070,7 @@ export const deDE = {
       notebooksHint: "Der Arbeitsbereich liest die hier gewählten Notizbücher. Mindestens eines ist nötig: standardmäßig liest er nie alle Notizbücher.",
       corporaLoading: "Korpora werden gelesen…",
       corporaFailed: "Die Korpora konnten nicht gelesen werden: {{detail}}",
+      corpusCurrent: "Aktuell gelesen:",
       corporaEmpty: "Auf dieser Installation ist noch kein Korpus eingerichtet. Eine Administration legt einen an und importiert die Dokumente, bevor Anforderungen gelesen werden können.",
       corpusChoose: "Korpus wählen",
     },

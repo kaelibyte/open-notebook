@@ -1067,6 +1067,7 @@ export const plPL = {
       notebooksHint: "Obszar roboczy czyta zaznaczone tutaj zeszyty. Wymagany jest co najmniej jeden: domyślnie nigdy nie czyta wszystkich zeszytów.",
       corporaLoading: "Odczytywanie korpusów…",
       corporaFailed: "Nie udało się odczytać korpusów: {{detail}}",
+      corpusCurrent: "Obecnie czytany:",
       corporaEmpty: "W tej instalacji nie skonfigurowano jeszcze żadnego korpusu. Administrator tworzy go i importuje dokumenty, zanim będzie można czytać wymagania.",
       corpusChoose: "Wybierz korpus",
     },

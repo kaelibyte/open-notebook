@@ -1067,6 +1067,7 @@ export const trTR = {
       notebooksHint: "Çalışma alanı burada seçilen defterleri okur. En az biri gerekir: varsayılan olarak hiçbir zaman tüm defterleri okumaz.",
       corporaLoading: "Korpuslar okunuyor…",
       corporaFailed: "Korpuslar okunamadı: {{detail}}",
+      corpusCurrent: "Şu anda okunan:",
       corporaEmpty: "Bu kurulumda henüz hiç korpus kurulmadı. Gereksinimler okunabilmeden önce bir yönetici korpus oluşturup belgelerini içe aktarır.",
       corpusChoose: "Bir korpus seçin",
     },

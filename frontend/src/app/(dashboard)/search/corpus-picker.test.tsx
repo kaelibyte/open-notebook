@@ -5,14 +5,14 @@ import { OntologyScopeControls } from './page'
 import { ontologyApi } from '@/lib/api/ontology'
 
 vi.mock('@/lib/api/ontology', () => ({
-  ontologyApi: { corpora: vi.fn() },
+  ontologyApi: { corpora: vi.fn(), everyCorpus: vi.fn() },
 }))
 
 vi.mock('@/components/search/NotebookScopeSelector', () => ({
   NotebookScopeSelector: () => <div data-testid="notebook-scope" />,
 }))
 
-const mockCorpora = vi.mocked(ontologyApi.corpora)
+const mockCorpora = vi.mocked(ontologyApi.everyCorpus)
 
 // jsdom has no layout, and the select scrolls the active option into view when
 // the list opens; without this stub every open throws.
@@ -67,14 +67,31 @@ describe('OntologyScopeControls corpus picker', () => {
     expect(screen.queryByRole('combobox', { name: 'requirements.scope.corpus' })).not.toBeInTheDocument()
   })
 
-  it('reports a list it could not read instead of showing an empty one', async () => {
+  it('reports a list it could not read, and still shows the corpus in use', async () => {
     mockCorpora.mockRejectedValue(new Error('the ontology is not enabled'))
-    renderControls()
+    renderControls(vi.fn(), 'ontology_corpus:coolant-hose')
 
     // The failure is stated where the list would be; the corpus-required
     // warning below it is a separate message and stays.
     expect(await screen.findByText(/requirements\.scope\.corporaFailed/)).toBeInTheDocument()
     expect(screen.queryByTestId('corpora-empty')).not.toBeInTheDocument()
+    // Every request still reads this corpus, so the scope keeps naming it
+    // instead of going blank when the list cannot be read.
+    expect(screen.getByTestId('corpus-current')).toHaveTextContent('ontology_corpus:coolant-hose')
+  })
+
+  it('offers every corpus, not just the first page', async () => {
+    // The API pages a long list; the picker offers all of it, so a corpus past
+    // the first page is still reachable now that the field is gone.
+    mockCorpora.mockResolvedValue([
+      { corpusId: 'ontology_corpus:coolant-hose', label: 'Coolant hose', status: 'active', baselineKind: 'derived' },
+      { corpusId: 'ontology_corpus:page-two', label: 'Second page corpus', status: 'active', baselineKind: 'derived' },
+    ])
+    renderControls()
+
+    fireEvent.click(await screen.findByRole('combobox', { name: 'requirements.scope.corpus' }))
+
+    expect(await screen.findByRole('option', { name: /Second page corpus/ })).toBeInTheDocument()
   })
 
   it('keeps a scope named in the URL even when the list does not include it', async () => {

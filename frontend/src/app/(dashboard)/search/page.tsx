@@ -740,10 +740,11 @@ export function OntologyScopeControls({
 }) {
   const { t } = useTranslation()
   // The corpora this deployment holds are what a reader chooses from; the
-  // picker never asks them to remember a key.
+  // picker never asks them to remember a key. Every page is read, so a
+  // deployment with more corpora than one page still offers all of them.
   const corpora = useQuery({
     queryKey: ['ontology', 'corpora'],
-    queryFn: () => ontologyApi.corpora(),
+    queryFn: () => ontologyApi.everyCorpus(),
     staleTime: 60_000,
     retry: false,
   })
@@ -763,9 +764,19 @@ export function OntologyScopeControls({
             {t('requirements.scope.corporaLoading')}
           </p>
         ) : corpora.error ? (
-          <p role="alert" className="text-xs text-warn-deep">
-            {t('requirements.scope.corporaFailed', { detail: (corpora.error as Error).message })}
-          </p>
+          // The scope still applies to every request; a list that could not be
+          // read must not make the reader lose sight of the corpus it names.
+          <div className="space-y-1">
+            <p role="alert" className="text-xs text-warn-deep">
+              {t('requirements.scope.corporaFailed', { detail: (corpora.error as Error).message })}
+            </p>
+            {corpusId && (
+              <p className="rounded-md border border-line bg-surface-recessed p-2 text-xs" data-testid="corpus-current">
+                <span className="text-muted-foreground">{t('requirements.scope.corpusCurrent')} </span>
+                <span className="font-mono">{corpusId}</span>
+              </p>
+            )}
+          </div>
         ) : listed.length === 0 ? (
           <p data-testid="corpora-empty" className="rounded-md border border-line bg-surface-recessed p-2 text-xs text-muted-foreground">
             {t('requirements.scope.corporaEmpty')}

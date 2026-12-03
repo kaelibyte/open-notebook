@@ -888,19 +888,27 @@ async def _rows_in_scope(
     return filtered
 
 
-async def list_corpora(limit: int = 100) -> list[dict[str, Any]]:
-    """Every corpus this deployment holds, by its typed key.
+async def list_corpora(limit: int = 100, offset: int = 0) -> dict[str, Any]:
+    """One page of the corpora this deployment holds, by their typed keys.
 
-    A reader names a corpus to read; the keys are what they type, so the picker
-    over them is built from this list rather than from a remembered string.
-    The label is whatever the corpus was created with, and a corpus without one
-    is shown by its key.
+    A reader names a corpus to read; the keys are what they choose from, so the
+    picker over them is built from this list rather than from a remembered
+    string. The label is whatever the corpus was created with, and a corpus
+    without one is shown by its key.
+
+    The page is taken after sorting every key, so a caller that walks the pages
+    sees each corpus once and can tell when the last one has been reached. A
+    deployment with more corpora than fit in one page is read page by page;
+    nothing is silently dropped.
     """
     if not 1 <= limit <= 500:
         raise InvalidInputError("'limit' must be between 1 and 500")
-    ids = (await _read_ids("ontology_corpus"))[:limit]
+    if offset < 0:
+        raise InvalidInputError("'offset' must not be negative")
+    every = sorted(await _read_ids("ontology_corpus"))
+    page = every[offset : offset + limit]
     corpora: list[dict[str, Any]] = []
-    for record_id in ids:
+    for record_id in page:
         row = await _read_one("ontology_corpus", _ident(record_id))
         if row is None:
             continue
@@ -917,7 +925,12 @@ async def list_corpora(limit: int = 100) -> list[dict[str, Any]]:
     # multi-row projection collapses on this build. The page is taken before
     # the reads, so it costs one id query and at most `limit` row reads.
     corpora.sort(key=lambda item: item["corpus_id"])
-    return corpora
+    return {
+        "corpora": corpora,
+        "total": len(every),
+        "has_more": offset + limit < len(every),
+        "next_offset": offset + limit if offset + limit < len(every) else None,
+    }
 
 
 async def list_assertions(

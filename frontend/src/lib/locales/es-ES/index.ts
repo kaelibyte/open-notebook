@@ -1068,6 +1068,7 @@ export const esES = {
       notebooksHint: "El espacio de trabajo lee los cuadernos seleccionados aquí. Se requiere al menos uno: nunca lee todos los cuadernos de forma predeterminada.",
       corporaLoading: "Leyendo los corpus…",
       corporaFailed: "No se pudieron leer los corpus: {{detail}}",
+      corpusCurrent: "Leyendo actualmente:",
       corporaEmpty: "Todavía no hay ningún corpus configurado en esta instalación. Un administrador debe crear uno e importar sus documentos antes de poder leer requisitos.",
       corpusChoose: "Elegir un corpus",
     },

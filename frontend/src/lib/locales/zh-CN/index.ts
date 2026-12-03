@@ -1067,6 +1067,7 @@ export const zhCN = {
       notebooksHint: "工作区读取在此选择的笔记本。至少需要一个：它从不默认读取全部笔记本。",
       corporaLoading: "正在读取语料库…",
       corporaFailed: "无法读取语料库：{{detail}}",
+      corpusCurrent: "当前读取：",
       corporaEmpty: "此部署尚未设置任何语料库。管理员需要先创建语料库并导入其文档，之后才能读取需求。",
       corpusChoose: "选择语料库",
     },

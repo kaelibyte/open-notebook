@@ -1067,6 +1067,7 @@ export const itIT = {
       notebooksHint: "L'area di lavoro legge i quaderni selezionati qui. Ne serve almeno uno: non legge mai tutti i quaderni per impostazione predefinita.",
       corporaLoading: "Lettura dei corpus…",
       corporaFailed: "Impossibile leggere i corpus: {{detail}}",
+      corpusCurrent: "In lettura:",
       corporaEmpty: "Su questa installazione non è ancora configurato alcun corpus. Un amministratore deve crearne uno e importarne i documenti prima di poter leggere i requisiti.",
       corpusChoose: "Scegli un corpus",
     },

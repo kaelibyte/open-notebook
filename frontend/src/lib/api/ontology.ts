@@ -8,6 +8,7 @@ import {
   GapList,
   MatrixList,
   OntologyCorpus,
+  OntologyCorpusPage,
   OntologyScope,
   ReviewDecision,
   ReviewGap,
@@ -153,7 +154,7 @@ export const ontologyApi = {
    * Listing is a read of corpus keys and labels, not evidence: it needs no
    * notebook scope.
    */
-  corpora: async (limit = 100): Promise<OntologyCorpus[]> => {
+  corpora: async (limit = 100, offset = 0): Promise<OntologyCorpusPage> => {
     try {
       const response = await apiClient.get<{
         corpora: Array<{
@@ -162,16 +163,40 @@ export const ontologyApi = {
           status: string
           baseline_kind: string
         }>
-      }>('/ontology/corpora', { params: { limit } })
-      return (response.data.corpora ?? []).map((item) => ({
-        corpusId: item.corpus_id,
-        label: item.label,
-        status: item.status,
-        baselineKind: item.baseline_kind,
-      }))
+        total: number
+        has_more: boolean
+        next_offset: number | null
+      }>('/ontology/corpora', { params: { limit, offset } })
+      return {
+        corpora: (response.data.corpora ?? []).map((item) => ({
+          corpusId: item.corpus_id,
+          label: item.label,
+          status: item.status,
+          baselineKind: item.baseline_kind,
+        })),
+        total: response.data.total ?? 0,
+        hasMore: Boolean(response.data.has_more),
+        nextOffset: response.data.next_offset ?? null,
+      }
     } catch (error) {
       throw toOntologyError(error)
     }
+  },
+
+  /**
+   * Every corpus, page by page. The picker offers the whole list, so a
+   * deployment with more corpora than one page never hides one from a reader.
+   */
+  everyCorpus: async (): Promise<OntologyCorpus[]> => {
+    const all: OntologyCorpus[] = []
+    let offset = 0
+    for (let page = 0; page < 50; page += 1) {
+      const result = await ontologyApi.corpora(200, offset)
+      all.push(...result.corpora)
+      if (!result.hasMore || result.nextOffset === null) break
+      offset = result.nextOffset
+    }
+    return all
   },
 
   /** One snapshot's review and publication state. */

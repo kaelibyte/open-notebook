@@ -1067,6 +1067,7 @@ export const frFR = {
       notebooksHint: "L'espace de travail lit les carnets sélectionnés ici. Au moins un est requis : il ne lit jamais tous les carnets par défaut.",
       corporaLoading: "Lecture des corpus…",
       corporaFailed: "Les corpus n'ont pas pu être lus : {{detail}}",
+      corpusCurrent: "Lecture actuelle :",
       corporaEmpty: "Aucun corpus n'est encore configuré sur cette installation. Un administrateur doit en créer un et importer ses documents avant de pouvoir lire des exigences.",
       corpusChoose: "Choisir un corpus",
     },
