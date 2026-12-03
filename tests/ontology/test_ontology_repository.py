@@ -415,3 +415,86 @@ def test_publish_is_rejected_after_a_binding_invalidation() -> None:
         _publish(seed, staged["snapshot_id"], expected_binding_generation=0)
     assert conflict.value.kind == "generation"
     assert dbsupport.run(repo.get_active_snapshot_id(CORPUS)) is None
+
+
+def test_the_snapshot_listing_counts_every_item() -> None:
+    """A publish compares the listing's count with the staged one."""
+    seed = _seed()
+    staged = _stage(seed)
+    counts = dbsupport.run(repo.snapshot_item_counts(staged["snapshot_id"]))
+    listed = dbsupport.query(
+        "SELECT count() AS count FROM ontology_snapshot_item WHERE snapshot = "
+        f"type::thing('ontology_snapshot', '{staged['snapshot_id'].split(':', 1)[1]}') "
+        "GROUP ALL;"
+    )
+    expected = (
+        int(listed[0]["count"]) if isinstance(listed, list) else int(listed["count"])
+    )
+    # Reading each item back whole must find them all: an empty listing would
+    # make every publish look like it lost its items.
+    assert sum(counts.values()) == expected > 0
+
+
+def test_a_name_keyed_field_is_stored_as_text() -> None:
+    """``snapshot_key`` is text in the schema, not a record link."""
+    seed = _seed()
+    staged = _stage(seed)
+    rows = dbsupport.query(
+        "SELECT snapshot_key FROM ontology_snapshot WHERE key = "
+        f"'{staged['snapshot_id']}';"
+    )
+    row = rows[0] if isinstance(rows, list) else rows
+    assert row["snapshot_key"] == staged["snapshot_id"]
+
+
+def test_a_publication_points_at_its_review_as_a_record() -> None:
+    """A decision row's links are written as the records they name."""
+    decision = repo._decision_record(
+        "ontology_snapshot_publication",
+        {
+            "corpus": CORPUS,
+            "review": "ontology_snapshot_review:abc",
+            "snapshot": "ontology_snapshot:s1",
+            "snapshot_key": "ontology_snapshot:s1",
+            "previous_snapshot": "ontology_snapshot:s0",
+            "binding": {"format": "racn-publication-row/1"},
+        },
+        structured=True,
+    )
+    statement = repo._write_statement(
+        "ontology_snapshot_publication",
+        {**decision, "key": "ontology_snapshot_publication:k"},
+        0,
+    )
+    assert 'review: type::thing("ontology_snapshot_review", "abc")' in statement
+    assert 'previous_snapshot: type::thing("ontology_snapshot", "s0")' in statement
+    # The name-keyed copy stays the text it is.
+    assert 'snapshot_key: "ontology_snapshot:s1"' in statement
+
+
+def test_a_decision_payload_is_kept_in_the_shape_its_schema_declares() -> None:
+    """A review keeps its nested payloads as objects; a finding stays text."""
+    record = repo._decision_record(
+        "ontology_snapshot_review",
+        {
+            "binding": {"format": "racn-review-binding/1"},
+            "evidence": '{"format": "racn-review-row/1"}',
+            "findings": [{"kind": "semantic_review_unavailable"}],
+        },
+        structured=True,
+    )
+    assert record["binding"] == {"format": "racn-review-binding/1"}
+    assert record["evidence"] == {"format": "racn-review-row/1"}
+    assert isinstance(record["findings"], str)
+
+
+def test_a_verifier_load_may_name_more_than_one_document() -> None:
+    """The semantic review loads a snapshot's data with its own schema."""
+    from open_notebook.ontology import verifier
+
+    normalized = verifier._normalize_commands(
+        [{"command": "load", "args": ["candidate.ttl", "schema.ttl"]}]
+    )
+    assert normalized[0]["args"] == ["candidate.ttl", "schema.ttl"]
+    with pytest.raises(Exception):
+        verifier._normalize_commands([{"command": "load", "args": []}])
