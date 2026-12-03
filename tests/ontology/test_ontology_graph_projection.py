@@ -624,3 +624,48 @@ def test_an_edition_named_by_its_record_id_is_judged_like_one_named_by_title():
     assert editions.superseded("ontology_edition:iso2013") is True
     assert editions.superseded("ontology_edition:iso2013") is True
     assert editions.superseded("ISO 1402:2019") is False
+
+
+def test_a_shared_descendant_is_measured_before_the_deeper_path_reaches_it():
+    from open_notebook.ontology.graph import _Edge, _hierarchy, _Node
+
+    # A -> R, B -> R, A -> B, C -> A: the deepest asserted path is C -> A ->
+    # B -> R, so R is a root and C sits three levels below it.
+    names = ("A", "B", "C", "R")
+    nodes = {
+        f"urn:racn:class/{name}": _Node(
+            id=f"urn:racn:class/{name}", kind="class", label=name
+        )
+        for name in names
+    }
+    edges = [
+        _Edge("a", "urn:racn:class/A", "urn:racn:class/R", "subClassOf"),
+        _Edge("b", "urn:racn:class/B", "urn:racn:class/R", "subClassOf"),
+        _Edge("c", "urn:racn:class/A", "urn:racn:class/B", "subClassOf"),
+        _Edge("d", "urn:racn:class/C", "urn:racn:class/A", "subClassOf"),
+    ]
+
+    shape = _hierarchy(nodes, edges)
+
+    assert shape["max_depth"] == 3
+    assert shape["roots"] == ["urn:racn:class/R"]
+
+
+def test_an_asserted_cycle_does_not_stop_the_hierarchy():
+    from open_notebook.ontology.graph import _Edge, _hierarchy, _Node
+
+    nodes = {
+        f"urn:racn:class/{name}": _Node(
+            id=f"urn:racn:class/{name}", kind="class", label=name
+        )
+        for name in ("P", "Q")
+    }
+    edges = [
+        _Edge("p", "urn:racn:class/P", "urn:racn:class/Q", "subClassOf"),
+        _Edge("q", "urn:racn:class/Q", "urn:racn:class/P", "subClassOf"),
+    ]
+
+    shape = _hierarchy(nodes, edges)
+
+    # Two statements can assert a cycle; measuring it must still return.
+    assert shape["max_depth"] == 0

@@ -1136,6 +1136,48 @@ def _edge_id(rel: str, source: str, target: str) -> str:
 # Views
 
 
+class _Dag:
+    """A child-to-parent graph, measured from its leaves without recursion.
+
+    The edges are asserted, so two statements can assert a cycle; a walk that
+    follows them must still end. Each class is finished once, after the
+    descendants it reaches, which keeps a shared descendant from being
+    measured before the deeper path that reaches it.
+    """
+
+    def __init__(self, children: Mapping[str, set[str]]) -> None:
+        self.children = {key: sorted(value) for key, value in children.items()}
+        self.depths: dict[str, int] = {}
+
+    def depth(self, start: str) -> int:
+        if start in self.depths:
+            return self.depths[start]
+        stack: list[tuple[str, int]] = [(start, 0)]
+        on_stack: set[str] = {start}
+        while stack:
+            node, index = stack[-1]
+            below = self.children.get(node, [])
+            if index < len(below):
+                child = below[index]
+                stack[-1] = (node, index + 1)
+                if child in self.depths or child in on_stack:
+                    # A cycle contributes nothing: the edge to a class that
+                    # is still being measured is not a longer path.
+                    continue
+                on_stack.add(child)
+                stack.append((child, 0))
+                continue
+            stack.pop()
+            on_stack.discard(node)
+            values = [
+                self.depths[child]
+                for child in below
+                if child in self.depths and child != node
+            ]
+            self.depths[node] = 0 if not values else 1 + max(values)
+        return self.depths.get(start, 0)
+
+
 def _hierarchy(nodes: Mapping[str, _Node], edges: Sequence[_Edge]) -> dict[str, Any]:
     """The asserted hierarchy's shape: roots, orphans, multi-parents, depth.
 
@@ -1156,33 +1198,10 @@ def _hierarchy(nodes: Mapping[str, _Node], edges: Sequence[_Edge]) -> dict[str, 
         item for item in classes if item not in parents and item not in children
     )
 
-    depths: dict[str, int] = {}
+    class_hierarchy = _Dag(children)
 
     def depth(start: str) -> int:
-        # Levels are walked once, deepest first, without recursion: a long
-        # asserted chain must not reach Python's recursion limit, and repeated
-        # multiple inheritance must not recompute a shared descendant.
-        if start in depths:
-            return depths[start]
-        order: list[str] = []
-        visited = {start}
-        stack = [(start, False)]
-        while stack:
-            node, expanded = stack.pop()
-            if expanded:
-                order.append(node)
-                continue
-            stack.append((node, True))
-            for child in sorted(children.get(node, set())):
-                if child not in visited and child not in depths:
-                    visited.add(child)
-                    stack.append((child, False))
-        for node in order:
-            below = [
-                depths[child] for child in children.get(node, set()) if child in depths
-            ]
-            depths[node] = 0 if not below else 1 + max(below)
-        return depths.get(start, 0)
+        return class_hierarchy.depth(start)
 
     return {
         "roots": roots,

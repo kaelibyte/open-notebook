@@ -644,7 +644,11 @@ export function GraphCanvas({
                 />
               ))}
             </g>
-            {layout.nodes.map((item) => (
+            {layout.nodes.map((item) => {
+              // The click target is the dot itself: a wider band would cover a
+              // neighbour's centre in a dense cluster and take its clicks.
+              const hitRadius = Math.max(item.radius + 6, 12)
+              return (
               <g key={item.node.id} transform={`translate(${item.x} ${item.y})`}>
                 <circle
                   r={item.radius + (item.node.id === focus ? 4 : 0)}
@@ -678,7 +682,7 @@ export function GraphCanvas({
                   </text>
                 )}
                 <circle r={Math.max(item.radius + 10, 18)} fill="transparent" className="pointer-events-none" />
-                <foreignObject x={-80} y={-item.radius - 10} width={160} height={item.radius * 2 + 20}>
+                <foreignObject x={-hitRadius} y={-hitRadius} width={hitRadius * 2} height={hitRadius * 2}>
                   <button
                     type="button"
                     tabIndex={item.node.id === entry ? 0 : -1}
@@ -694,7 +698,8 @@ export function GraphCanvas({
                   />
                 </foreignObject>
               </g>
-            ))}
+              )
+            })}
           </svg>
         </div>
         <p className="mt-2 text-xs text-muted-foreground">{t('graph.keyboardHint')}</p>
