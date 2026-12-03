@@ -87,7 +87,12 @@ export default function SearchPage() {
   // Ontology mode (#24) is an explicit opt-in on the page: the corpus it reads
   // is stated, never inferred from the notebooks, and the feature is on only
   // when the deployment registered the routes.
-  const [requirementsEnabled, setRequirementsEnabled] = useState(rawMode === 'requirements')
+  // A URL that opens the Requirements or Graph view is already a statement
+  // that ontology mode is wanted; without this the graph view would open with
+  // its tab hidden and nothing rendered.
+  const [requirementsEnabled, setRequirementsEnabled] = useState(
+    rawMode === 'requirements' || rawMode === 'graph',
+  )
   const [corpusId, setCorpusId] = useState(searchParams?.get('corpus') ?? '')
   const [reviewSnapshot, setReviewSnapshot] = useState(searchParams?.get('snapshot') ?? '')
   const [matrixId, setMatrixId] = useState<string | null>(searchParams?.get('matrix'))

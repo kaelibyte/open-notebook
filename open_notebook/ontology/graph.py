@@ -520,7 +520,16 @@ def _evidence_by_revision(
     return grouped
 
 
+#: The fields :func:`_edition_entry` returns; an entry that already has them
+#: needs no normalising.
+_EDITION_FIELDS = ("designation", "edition_key", "family", "date", "state")
+
+
 def _edition_entry(edition: Mapping[str, Any]) -> dict[str, Any]:
+    # An index hit is already normalised: reading it again would take its
+    # designation, family and date from a ``metadata`` block it does not have.
+    if "metadata" not in edition and all(name in edition for name in _EDITION_FIELDS):
+        return {name: edition[name] for name in _EDITION_FIELDS}
     metadata = _mapping(edition.get("metadata"))
     designation = metadata.get("designation") or edition.get("label")
     return {
@@ -1133,13 +1142,22 @@ def _hierarchy(nodes: Mapping[str, _Node], edges: Sequence[_Edge]) -> dict[str, 
         item for item in classes if item not in parents and item not in children
     )
 
+    memo: dict[str, int] = {}
+
     def depth(start: str, seen: frozenset[str] = frozenset()) -> int:
+        # A class' depth is computed once. Without the memo, repeated multiple
+        # inheritance recomputes every shared descendant once per path from a
+        # root, which is exponential long before the node limit is reached.
         if start in seen:
             return 0
+        if start in memo:
+            return memo[start]
         below = children.get(start, set())
-        return (
+        value = (
             0 if not below else 1 + max(depth(child, seen | {start}) for child in below)
         )
+        memo[start] = value
+        return value
 
     return {
         "roots": roots,
@@ -1260,23 +1278,36 @@ def _cap(
     *,
     focus: str | None = None,
 ) -> tuple[dict[str, _Node], list[_Edge], dict[str, Any] | None]:
-    """Keep the highest-degree nodes up to ``limit`` and report every drop."""
+    """Keep the highest-degree nodes up to ``limit`` and report every drop.
+
+    The node the caller focused on is always kept: a capped view of a
+    neighbourhood that drops the node it was focused on is not that
+    neighbourhood.
+    """
     if len(nodes) <= limit:
         return nodes, edges, None
     degrees = _degrees(nodes, edges)
     ordered = sorted(nodes.values(), key=lambda node: (-degrees[node.id], node.id))
-    kept = {node.id for node in ordered[:limit]}
+    kept: set[str] = set()
+    if focus and focus in nodes:
+        kept.add(focus)
+    for node in ordered:
+        if len(kept) >= limit:
+            break
+        kept.add(node.id)
+    dropped = [node for node in ordered if node.id not in kept]
     by_kind: dict[str, int] = {}
-    for node in ordered[limit:]:
+    for node in dropped:
         by_kind[node.kind] = by_kind.get(node.kind, 0) + 1
+    kept_degrees = [degrees[node_id] for node_id in kept]
     return (
         {key: node for key, node in nodes.items() if key in kept},
         [edge for edge in edges if edge.source in kept and edge.target in kept],
         {
             "reason": "node_limit",
             "focus": focus,
-            "kept_degree": degrees[ordered[limit - 1].id],
-            "dropped_nodes": len(ordered) - limit,
+            "kept_degree": min(kept_degrees) if kept_degrees else 0,
+            "dropped_nodes": len(dropped),
             "by_kind": dict(sorted(by_kind.items())),
         },
     )
@@ -1583,11 +1614,35 @@ def _diff_snapshots(
     """
 
     def index(rows: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
-        found: dict[str, dict[str, Any]] = {}
+        # One read per assertion — the revision that governs it — so a
+        # snapshot holding several revisions of a claim is compared by what it
+        # says now, not by whichever row happens to be listed first.
+        by_owner: dict[str, list[dict[str, Any]]] = {}
         for row in rows:
             owner = _as_record_key(_ident(row.get("assertion")), "ontology_assertion")
-            if owner and owner not in found:
-                found[owner] = dict(row)
+            if owner:
+                by_owner.setdefault(owner, []).append(dict(row))
+        found: dict[str, dict[str, Any]] = {}
+        for owner, candidates in by_owner.items():
+            if len(candidates) == 1:
+                found[owner] = candidates[0]
+                continue
+            # The governing revision is the approved one, or the highest
+            # unsuperseded reading when none is approved. Supersession is
+            # reported separately from this diff, so none is excluded here.
+            state = (
+                "approved"
+                if any(
+                    str(row.get("review_state") or "") == "approved"
+                    for row in candidates
+                )
+                else ""
+            )
+            chosen = governing_revision(
+                candidates, {"assertion_key": owner, "review_state": state}
+            )
+            if chosen is not None:
+                found[owner] = chosen
         return found
 
     before, after = index(older), index(newer)

@@ -1013,6 +1013,7 @@ async def read_snapshot_items(
     result: dict[str, list[dict[str, Any]]] = {}
     allowed_sources = set(scope.sources)
     allowed_assets = set(scope.assets)
+    cache: dict[str, str | None] = {}
     for table, keys in sorted(grouped.items()):
         if table not in KEY_FIELDS:
             continue
@@ -1021,11 +1022,17 @@ async def read_snapshot_items(
             row = await _read_one(*_split_id(key))
             if row is None:
                 continue
-            source = row.get("source")
             asset = row.get("asset")
-            if source is not None and _as_id(source) not in allowed_sources:
-                continue
             if asset is not None and _as_id(asset) not in allowed_assets:
+                continue
+            # Every row is read through the links it has, not only the ones
+            # that carry a ``source`` column: an evidence row reaches its
+            # source through a passage, a revision through its assertion, and
+            # the claims of a source outside the scope must not be read.
+            source = await _row_source(table, row, cache)
+            if source is None:
+                source = _as_id(row.get("source")) or None
+            if source is not None and source not in allowed_sources:
                 continue
             rows.append(row)
         result[table] = rows

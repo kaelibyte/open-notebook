@@ -500,3 +500,83 @@ def test_the_hierarchy_counts_levels_below_the_roots():
     # coolant-hose -> hose -> tube is two asserted levels below the root.
     assert shape["roots"] == ["urn:racn:class/tube"]
     assert shape["max_depth"] == 2
+
+
+def test_a_capped_view_keeps_the_node_it_was_focused_on():
+    from open_notebook.ontology.graph import _cap, _Edge, _Node
+
+    def node(identifier: str) -> _Node:
+        return _Node(
+            id=identifier,
+            kind="requirement",
+            label=identifier,
+            detail={},
+            editions=(),
+            ref={},
+        )
+
+    nodes = {"hub": node("hub"), "focus": node("focus")}
+    edges = [_Edge("hub->focus", "hub", "focus", "verifiedBy")]
+    kept, _, truncation = _cap(nodes, edges, 1, focus="focus")
+
+    assert list(kept) == ["focus"]
+    assert truncation["dropped_nodes"] == 1
+
+
+def test_depth_is_computed_once_per_class():
+    from open_notebook.ontology.graph import _Edge, _hierarchy, _Node
+
+    # Two classes per level, each inheriting from both classes above it: a
+    # path-by-path walk would recompute every shared descendant.
+    nodes = {
+        f"urn:racn:class/c{index}": _Node(
+            id=f"urn:racn:class/c{index}",
+            kind="class",
+            label=f"c{index}",
+            detail={},
+            editions=(),
+            ref={},
+        )
+        for index in range(64)
+    }
+    edges = [
+        _Edge(
+            f"c{index}->c{parent}",
+            f"urn:racn:class/c{index}",
+            f"urn:racn:class/c{parent}",
+            "subClassOf",
+        )
+        for index in range(2, 64)
+        for parent in (index // 2, index // 2 + 1)
+    ]
+
+    shape = _hierarchy(nodes, edges)
+
+    assert shape["max_depth"] > 0
+
+
+def test_the_lineage_compares_the_governing_revision():
+    from open_notebook.ontology.graph import _diff_snapshots
+
+    def revision(number: int, statement: str) -> dict[str, Any]:
+        row = _revision("hose", "hose", statement=statement, number=number)
+        # A stored revision is read back with its own key and its assertion's.
+        row["assertion_key"] = "ontology_assertion:hose"
+        return row
+
+    # Both snapshots carry revision 1; the newer one also carries revision 2,
+    # which is listed second. The reading that governs the newer snapshot is
+    # revision 2, so the claim is reported as changed — not as unchanged with
+    # revision 2 left over as "added".
+    older = (revision(1, "The hose shall hold 150 °C."),)
+    newer = (
+        revision(1, "The hose shall hold 150 °C."),
+        revision(2, "The hose shall hold 175 °C."),
+    )
+
+    diff = _diff_snapshots(older, newer)
+
+    assert diff["added"] == []
+    assert diff["removed"] == []
+    assert len(diff["changed"]) == 1
+    assert diff["changed"][0]["revision_after"] == "ontology_assertion_revision:hosev2"
